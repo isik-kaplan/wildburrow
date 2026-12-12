@@ -25,6 +25,7 @@ from wildburrow.cli import client as client_cli
 from wildburrow.cli import server as server_cli
 from wildburrow.client import discovery
 from wildburrow.client.config import ClientConfig, config_path, read_config, read_toml, write_config, write_toml
+from wildburrow.client.http2 import Http
 from wildburrow.client.ssh import KEEPALIVE, ssh_command
 from wildburrow.config import PREFIX
 from wildburrow.tokens import digest
@@ -453,7 +454,7 @@ def test_websocket_transport_runs_the_websocket_client(monkeypatch: pytest.Monke
     cli.main(["login", "s", "--transport", "websocket", "--auth", "token", "--token", "saved"])
     assert cli.main(["3000", "a", "b", "--url", "http://override"]) == 7
     expected = ClientConfig("s", transport="websocket", auth="token", token="from-env", url="http://override")
-    assert calls == [(expected, 3000, ["a", "b"], "localhost", ask.password, None, None)]
+    assert calls == [(expected, 3000, ["a", "b"], "localhost", ask.password, None, None, Http.AUTO)]
 
 
 def test_token_command_mints_a_hashed_token(capsys: pytest.CaptureFixture[str]) -> None:

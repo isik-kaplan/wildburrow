@@ -10,6 +10,7 @@ import sys
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 from websockets.asyncio.client import connect
 
@@ -27,6 +28,8 @@ from tests.conftest import (
     get,
     http,
 )
+from tests.h2app import Answer, H2App
+from tests.h2app import listening as h2_listening
 from wildburrow import cli, protocol, tokens
 from wildburrow.client import websocket
 from wildburrow.client.config import ClientConfig, config_path, read_config
@@ -293,6 +296,25 @@ async def test_bad_messages_after_login_close_the_session(
     assert running.server.ctx.registry.names() == []
 
 
+async def test_the_app_message_says_whether_the_tunnel_speaks_http2(start_server: StartServer, ws_env) -> None:
+    running = await start_server(**ws_env)
+    async with await raw_control(running) as ws:
+        await ws.send(protocol.encode("hello", method="token", token=TOKEN))
+        assert protocol.decode(await ws.recv())["type"] == "welcome"
+        await ws.send(protocol.encode("bind", name="raw"))
+        assert protocol.decode(await ws.recv())["type"] == "bound"
+        [tunnel] = running.server.ctx.registry.holders().values()
+        assert tunnel.http2 is False  # type: ignore[attr-defined]
+        for said in [1, 0]:
+            await ws.send(protocol.encode(protocol.APP, http2=said))
+            async with asyncio.timeout(TIMEOUT):
+                while tunnel.http2 is not bool(said):  # type: ignore[attr-defined]
+                    await asyncio.sleep(0.01)
+        await ws.send(protocol.encode(protocol.APP))
+        await asyncio.wait_for(ws.wait_closed(), TIMEOUT)
+        assert ws.close_code == 4400
+
+
 async def test_streams_need_a_pending_id(start_server: StartServer, ws_env) -> None:
     running = await start_server(**ws_env)
     async with local(running)(f"ws://{DOMAIN}{protocol.DATA_PATH}guess", proxy=None) as ws:
@@ -402,6 +424,52 @@ async def test_websocket_over_tls(
     status, _ = await get(running.http_port, DOMAIN, protocol.CONNECT_PATH)
     assert status == 308
     await stop(task)
+
+
+@pytest.mark.acme
+async def test_an_app_that_speaks_http2_gets_it_from_every_visitor_over_one_connection(
+    start_server: StartServer, credentials: Credentials, pebble: acme_env.Pebble, tls_env: dict[str, str], ws_env
+) -> None:
+    async def grpc_like(headers: list[tuple[bytes, bytes]], body: bytes) -> Answer:
+        path = dict(headers)[b":path"]
+        return Answer(headers=[(b"content-type", b"application/grpc")], body=path, trailers=[(b"grpc-status", b"0")])
+
+    app = H2App(grpc_like)
+    running = await start_server(**tls_env, **ws_env)
+    roots = await asyncio.to_thread(pebble.root)
+    context = ssl.create_default_context(cadata=roots)
+    connector = functools.partial(connect, host="127.0.0.1", port=running.https_port, ssl=context)
+    config = client_config(credentials, "key", url=f"https://{DOMAIN}")
+    async with asyncio.timeout(TIMEOUT):
+        while not running.server.ctx.certs.ready(DOMAIN):
+            await asyncio.sleep(0.1)
+    async with h2_listening(app) as port:
+        task, out = start_client(running, config, port, ["*.foo"], connector=connector)
+        assert (await out.wait_for("127.0.0.1:")).endswith(" speaks HTTP/2, which the server speaks to it")
+        await out.wait_for("ready:")
+        # Told after binding, so the first request may come before the server knows.
+        async with asyncio.timeout(TIMEOUT):
+            while not all(getattr(t, "http2", False) for t in running.server.ctx.registry.holders().values()):
+                await asyncio.sleep(0.01)
+
+        async def visit(host: str, paths: range) -> list[httpx.Response]:
+            verify = ssl.create_default_context(cadata=roots)
+            async with httpx.AsyncClient(http2=True, http1=False, verify=verify, trust_env=False) as h2:
+                url = f"https://127.0.0.1:{running.https_port}"
+                return await asyncio.gather(*(
+                    h2.get(f"{url}/{i}", headers={"Host": host}, extensions={"sni_hostname": host}) for i in paths
+                ))  # fmt: skip
+
+        first, second = await asyncio.gather(visit(f"a.foo.{DOMAIN}", range(20)), visit(f"b.foo.{DOMAIN}", range(5)))
+        await stop(task)
+    assert [reply.content for reply in first] == [f"/{i}".encode() for i in range(20)]
+    assert second[0].headers["content-type"] == "application/grpc"
+    assert second[0].headers["x-robots-tag"] == "noindex, nofollow"
+    # The check, then the one connection every request from both visitors came over.
+    assert app.connections == 2
+    assert {dict(headers)[b":authority"] for headers, _ in app.requests} == {
+        f"a.foo.{DOMAIN}".encode(), f"b.foo.{DOMAIN}".encode()
+    }  # fmt: skip
 
 
 async def test_cli_subprocess(

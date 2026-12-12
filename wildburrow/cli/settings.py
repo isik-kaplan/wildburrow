@@ -27,6 +27,7 @@ AUTH_METHODS = {
     "password": "password: asked each time you connect",
     "token": "token: one made with `wildburrow tokens new NAME` on the server",
 }
+HTTP_CHOICES = ("auto", "1", "2")
 # Every client setting's variable starts with this, apart from the server's own.
 CLIENT_PREFIX = f"{PREFIX}CLIENT_"
 # How often a link works with no limit, as typed.
@@ -182,6 +183,11 @@ class Tunnel(
         question=NoQuestion(
             reason="a yes or no question can't leave it to the server, which decides unless --index or --no-index says"
         ),
+    )  # fmt: skip
+    http = Setting(
+        str, "the HTTP to speak to the app: auto checks for HTTP/2 once it listens; 1 and 2 don't check",
+        default="auto", choices=list(HTTP_CHOICES),
+        question=NoQuestion(reason="auto finds out on its own; 1 and 2 only skip the check"),
     )  # fmt: skip
     locked = Setting(
         bool, "Lock it, so only people you let in see it?", default=False,

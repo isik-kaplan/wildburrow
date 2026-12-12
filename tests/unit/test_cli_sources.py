@@ -31,6 +31,7 @@ SAMPLES: dict[str, tuple[tuple[list[str], str, Any], tuple[list[str], str, Any]]
     "local_host": ((["--local-host", "127.0.0.2"], "127.0.0.2", "127.0.0.2"),
                    (["--local-host", "127.0.0.3"], "127.0.0.3", "127.0.0.3")),
     "index": ((["--index"], "yes", True), (["--no-index"], "no", False)),
+    "http": ((["--http", "1"], "1", "1"), (["--http", "2"], "2", "2")),
     "lock": ((["--lock", "a:x"], "a:x", ("a:x",)), (["--lock", "b:y"], "b:y", ("b:y",))),
     "lock_guest": ((["--lock-guest"], "yes", True), ([], "no", False)),
     "link": ((["--link"], "yes", True), ([], "no", False)),
@@ -171,7 +172,7 @@ def test_a_variable_and_its_file_together_are_refused(
 GOOD = {name: [first, second] for name, (first, second) in SAMPLES.items()}
 BAD = {
     "ssh_port": "port", "transport": "pigeon", "auth": "pigeon", "reconnect": "maybe", "retry_delay": "soon",
-    "retry_max": "-1", "index": "maybe", "lock_guest": "maybe", "link": "maybe", "link_expires": "soon",
+    "retry_max": "-1", "index": "maybe", "http": "3", "lock_guest": "maybe", "link": "maybe", "link_expires": "soon",
     "link_uses": "0", "lock_confirm_links": "maybe",
 }  # fmt: skip
 

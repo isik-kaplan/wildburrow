@@ -158,6 +158,8 @@ async def start_server(tmp_path: Path, credentials: Credentials) -> AsyncIterato
 class Backend:
     port: int
     requests: list[bytes] = field(default_factory=list)
+    # The HTTP/2 hellos a websocket client checks it with, which an HTTP/1.1 app like this one turns away.
+    checks: int = 0
 
 
 @pytest.fixture
@@ -166,6 +168,10 @@ async def backend() -> AsyncIterator[Backend]:
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         head = await reader.readuntil(b"\r\n\r\n")
+        if head.startswith(b"PRI * HTTP/2.0"):
+            state.checks += 1
+            writer.close()
+            return
         state.requests.append(head)
         for line in head.split(b"\r\n"):
             if line.lower().startswith(b"content-length:"):

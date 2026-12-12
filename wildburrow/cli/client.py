@@ -28,6 +28,7 @@ from wildburrow.cli.settings import (
 )
 from wildburrow.client import discovery, ssh, websocket
 from wildburrow.client.config import ClientConfig, config_path, forget_login, read_config, write_config
+from wildburrow.client.http2 import Http
 from wildburrow.config import PREFIX
 
 TOKEN_ENV = f"{CLIENT_PREFIX}TOKEN"
@@ -81,12 +82,15 @@ def _connect(port: int, names: tuple[str, ...], settings: Tunnel) -> int:
     lock = locking.request(settings)
     config = reach(settings)
     index = None if settings.index is UNSET else settings.index
+    http = Http(settings.http)
     if config.transport == "websocket":
-        return websocket.run(config, port, list(names), settings.local_host, ask.password, lock, index)
+        return websocket.run(config, port, list(names), settings.local_host, ask.password, lock, index, http)
     if lock is not None:
         raise Failure("a locked tunnel needs --transport websocket", 2)
     if index is not None:
         raise Failure("--index and --no-index need --transport websocket; an ssh tunnel takes the server's", 2)
+    if http is Http.HTTP2:
+        raise Failure("--http 2 needs --transport websocket; an ssh tunnel's app gets HTTP/1.1", 2)
     return ssh.run(config, port, list(names), settings.local_host, batch=ask.off())
 
 

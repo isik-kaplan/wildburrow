@@ -18,6 +18,7 @@ from h2.events import (
     ConnectionTerminated,
     DataReceived,
     InformationalResponseReceived,
+    RequestReceived,
     ResponseReceived,
     StreamEnded,
     StreamReset,
@@ -26,6 +27,7 @@ from h2.events import (
 from h2.settings import SettingCodes
 from hyperframe.frame import GoAwayFrame
 
+from tests.h2app import Answer, H2App
 from tests.unit.test_certs import NOW, self_signed
 from tests.unit.test_edge import running
 from tests.unit.test_gate import HOME, OTHER, locked
@@ -33,6 +35,7 @@ from wildburrow.core.context import ServerContext
 from wildburrow.core.errors import TunnelUnavailable
 from wildburrow.core.locks import Entry
 from wildburrow.core.types import Destination, Peer
+from wildburrow.edge.app import Apps
 from wildburrow.edge.exchange import BadMessage, ReadBody, Route
 from wildburrow.edge.http2 import MAX_STREAMS, Http2, _Data, request_head, response_headers
 from wildburrow.edge.messages import BadRequest, Request, response
@@ -69,9 +72,10 @@ async def apps_end() -> AsyncIterator[None]:
 class App:
     """A tunnel whose every stream is served by `script`, counting the streams opened."""
 
-    def __init__(self, script: Script, index: bool | None = None) -> None:
+    def __init__(self, script: Script, index: bool | None = None, http2: bool = False) -> None:
         self.script = script
         self.index = index
+        self.http2 = http2
         self.opened = 0
         self.peers: list[Peer] = []
         self.tasks: list[asyncio.Task[None]] = []
@@ -148,6 +152,7 @@ class Reply:
     headers: dict[bytes, bytes] = field(default_factory=dict)
     informational: list[bytes] = field(default_factory=list)
     body: bytes = b""
+    trailers: dict[bytes, bytes] = field(default_factory=dict)
     ended: bool = False
     reset: ErrorCodes | None = None
 
@@ -182,7 +187,10 @@ class Visitor:
         pseudo = [(b":method", method), (b":path", path), (b":scheme", b"https"), (b":authority", HOST)]
         self.conn.send_headers(stream_id, pseudo + list(headers), end_stream=body is None and end)
         if body is not None:
-            self.conn.send_data(stream_id, body, end_stream=end)
+            for start in range(0, max(len(body), 1), 16384):
+                self.conn.send_data(
+                    stream_id, body[start : start + 16384], end_stream=end and start + 16384 >= len(body)
+                )
         await self.flush()
         return stream_id
 
@@ -198,8 +206,8 @@ class Visitor:
                     reply.headers = dict(headers or [])
                 case InformationalResponseReceived(headers=headers):
                     reply.informational.append(dict(headers or [])[b":status"])
-                case TrailersReceived():
-                    raise AssertionError("trailers sent")
+                case TrailersReceived(headers=headers):
+                    reply.trailers = dict(headers or [])
                 case DataReceived(data=bytes(data), flow_controlled_length=int(size), stream_id=int(stream_id)):
                     reply.body += data
                     if self.read_window:
@@ -251,6 +259,7 @@ async def serving(
     limit: int = 4096,
     wait: float = 1,
     window: int | None = None,
+    apps: Apps | None = None,
 ) -> AsyncIterator[Serving]:
     """An edge serving one visitor, which checks once the visitor's gone that nothing failed unseen or was left over."""
     loop = asyncio.get_running_loop()
@@ -258,7 +267,7 @@ async def serving(
     loop.set_exception_handler(lambda loop, context: unseen.append(context))
     ours, theirs = await pair()
     watch = Spy()
-    edge = Http2(ours, route=route, indexed=indexed, peer=PEER, watch=watch, limit=limit, timeout=wait)
+    edge = Http2(ours, route=route, indexed=indexed, peer=PEER, watch=watch, limit=limit, timeout=wait, apps=apps)
     task = asyncio.create_task(edge.run())
     visitor = Visitor(*theirs, window=window)
     await visitor.flush()
@@ -273,6 +282,8 @@ async def serving(
         assert edge._tasks == set()
         gc.collect()
         await asyncio.sleep(0)
+        if apps is not None:
+            apps.close()
         loop.set_exception_handler(None)
         assert unseen == []
 
@@ -1153,3 +1164,199 @@ async def test_a_visitor_hanging_up_mid_response_ends_its_stream_quietly() -> No
             await sent.wait()
             await asyncio.sleep(0.1)
         s.writer.transport.abort()
+
+
+# Apps that speak HTTP/2 themselves.
+
+
+def speaking(app: H2App) -> App:
+    return App(app.handle, http2=True)
+
+
+async def test_an_app_that_speaks_http2_gets_it_over_one_connection(caplog: pytest.LogCaptureFixture) -> None:
+    app = H2App()
+    tunnel = speaking(app)
+    entry = Entry("alice", "password")
+    async with serving(to(tunnel, entry), indexed=lambda found: found is not tunnel, apps=Apps()) as s:
+        asked = [await s.visitor.ask(b"/a"), await s.visitor.ask(b"/b", b"GET", (b"x-a", b"1"))]
+        first, second = [await s.visitor.reply(stream_id) for stream_id in asked]
+    assert (first.status, first.body, second.body) == (200, b"GET /a ", b"GET /b ")
+    assert (first.ended, first.reset, second.ended, second.reset) == (True, None, True, None)
+    assert first.headers[b"x-robots-tag"] == b"noindex, nofollow"
+    assert app.bodiless == [True, True]
+    assert tunnel.opened == 1
+    headers = dict(app.requests[1][0])
+    assert (headers[b":authority"], headers[b":scheme"], headers[b"x-a"]) == (HOST, b"http", b"1")
+    assert sorted(s.watch.answers) == [("/a", entry, 200), ("/b", entry, 200)]
+    ins = [data for direction, data in s.watch.traffic if direction == IN]
+    assert ins == [
+        b"GET /a HTTP/1.1\r\nhost: a.example.com\r\n\r\n",
+        b"GET /b HTTP/1.1\r\nhost: a.example.com\r\nx-a: 1\r\n\r\n",
+    ]
+    assert (OUT, b"HTTP/1.1 200\r\nx-robots-tag: noindex, nofollow\r\n\r\n") in s.watch.traffic
+    assert (OUT, b"GET /a ") in s.watch.traffic
+
+
+async def test_an_indexed_tunnel_adds_no_tag_over_http2() -> None:
+    async with serving(to(speaking(H2App())), apps=Apps()) as s:
+        reply = await s.visitor.get(b"/a")
+    assert b"x-robots-tag" not in reply.headers
+
+
+async def test_a_body_and_trailers_cross_an_http2_app_as_they_are() -> None:
+    async def grpc(headers: list[tuple[bytes, bytes]], body: bytes) -> Answer:
+        return Answer(
+            headers=[(b"content-type", b"application/grpc")], body=body[::-1], trailers=[(b"grpc-status", b"0")]
+        )
+
+    app = H2App(grpc)
+    body = b"x" * 60_000 + b"y"
+    async with serving(to(speaking(app)), apps=Apps()) as s:
+        reply = await s.visitor.get(b"/svc/M", b"POST", (b"te", b"trailers"), body=body)
+    assert (reply.status, reply.body, reply.trailers) == (200, body[::-1], {b"grpc-status": b"0"})
+    assert (reply.ended, reply.reset, app.bodiless) == (True, None, [False])
+    assert reply.headers[b"content-type"] == b"application/grpc"
+    assert dict(app.requests[0][0])[b"te"] == b"trailers"
+    assert b"".join(data for direction, data in s.watch.traffic if direction == IN).endswith(body)
+
+
+async def test_an_app_that_turns_out_not_to_speak_http2_gets_http1_from_then_on(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, "wildburrow.edge.http2")
+
+    async def http1(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        while not (await reader.readuntil(b"\r\n\r\n")).startswith(b"PRI "):
+            writer.write(OK)
+            await writer.drain()
+
+    tunnel = App(http1, http2=True)
+    async with serving(to(tunnel), apps=Apps()) as s:
+        first = await s.visitor.get(b"/a")
+        second = await s.visitor.get(b"/b")
+    assert (first.status, first.body, second.body) == (200, b"ok", b"ok")
+    assert tunnel.http2 is False
+    # The hello, then one HTTP/1.1 stream kept for both.
+    assert tunnel.opened == 2
+    assert caplog.messages == [
+        "a.example.com answered no HTTP/2, so it gets HTTP/1.1 from now on: closed instead of answering"
+    ]
+
+
+async def test_an_http2_tunnel_is_spoken_to_in_http1_without_apps() -> None:
+    seen: list[bytes] = []
+    async with serving(to(App(replying(OK, seen=seen), http2=True))) as s:
+        assert (await s.visitor.get()).body == b"ok"
+    assert seen[0].startswith(b"GET / HTTP/1.1\r\n")
+
+
+class GoneTunnel:
+    http2 = True
+
+    async def open_stream(self, peer: Peer) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        raise TunnelUnavailable("gone")
+
+
+async def test_an_http2_tunnel_that_cant_be_reached_is_a_bad_gateway(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, "wildburrow.edge.http2")
+    async with serving(to(GoneTunnel()), apps=Apps()) as s:  # type: ignore[arg-type]
+        assert (await s.visitor.get()).status == 502
+    assert caplog.messages == ["could not reach the client for a.example.com: gone"]
+    assert s.watch.answers == [("/", None, 502)]
+
+
+async def test_an_http2_app_going_away_is_a_bad_gateway_for_waiting_and_answering_requests(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, "wildburrow.edge.http2")
+    asked = asyncio.Event()
+
+    async def hang(headers: list[tuple[bytes, bytes]], body: bytes) -> Answer:
+        asked.set()
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    tunnel = speaking(H2App(hang, max_streams=1))
+    async with serving(to(tunnel), apps=Apps()) as s:
+        first, second = await s.visitor.ask(b"/a"), await s.visitor.ask(b"/b")
+        async with asyncio.timeout(TIMEOUT):
+            await asked.wait()
+        for task in tunnel.tasks:
+            task.cancel()
+        replies = [await s.visitor.reply(first), await s.visitor.reply(second)]
+    assert [reply.status for reply in replies] == [502, 502]
+    assert caplog.messages == ["bad response through a tunnel: the connection to the app ended"] * 2
+    # Nothing tried HTTP/1.1 after.
+    assert tunnel.opened == 1
+
+
+async def test_an_http2_app_with_a_malformed_status_is_a_bad_gateway(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, "wildburrow.edge.http2")
+
+    async def weird(headers: list[tuple[bytes, bytes]], body: bytes) -> Answer:
+        return Answer(status=b"2x0")
+
+    async with serving(to(speaking(H2App(weird))), apps=Apps()) as s:
+        assert (await s.visitor.get()).status == 502
+    assert caplog.messages == ["bad response through a tunnel: malformed status b'2x0'"]
+
+
+def resetting_mid_body(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> Awaitable[None]:
+    """An HTTP/2 app that starts answering, then gives up."""
+
+    async def script() -> None:
+        conn = H2Connection(H2Configuration(client_side=False))
+        conn.initiate_connection()
+        writer.write(conn.data_to_send())
+        while data := await reader.read(65536):
+            for event in conn.receive_data(data):
+                if isinstance(event, RequestReceived):
+                    conn.send_headers(event.stream_id, [(b":status", b"200")])  # type: ignore[arg-type]
+                    conn.send_data(event.stream_id, b"part")  # type: ignore[arg-type]
+                    conn.reset_stream(event.stream_id)  # type: ignore[arg-type]
+            writer.write(conn.data_to_send())
+            await writer.drain()
+
+    return script()
+
+
+async def test_an_http2_app_giving_up_mid_body_cuts_the_stream_short(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, "wildburrow.edge.http2")
+    async with serving(to(App(resetting_mid_body, http2=True)), apps=Apps()) as s:
+        reply = await s.visitor.get()
+    assert (reply.status, reply.body, reply.reset) == (200, b"part", ErrorCodes.INTERNAL_ERROR)
+    assert caplog.messages == [
+        "HTTP/2 stream from 192.0.2.7 cut short: the app reset the stream: <ErrorCodes.NO_ERROR: 0>"
+    ]
+
+
+async def test_a_visitor_resetting_its_stream_stops_the_apps() -> None:
+    app = H2App()
+    async with serving(to(speaking(app)), apps=Apps()) as s:
+        stream_id = await s.visitor.ask(b"/", b"POST", body=b"half", end=False)
+        # The app answers only once the body ends, so this waits for the body to cross.
+        async with asyncio.timeout(TIMEOUT):
+            while (IN, b"half") not in s.watch.traffic:
+                await asyncio.sleep(0.01)
+        s.visitor.conn.reset_stream(stream_id)
+        await s.visitor.flush()
+        async with asyncio.timeout(TIMEOUT):
+            while app.resets != [(1, ErrorCodes.CANCEL)]:
+                await asyncio.sleep(0.01)
+
+
+async def test_an_app_too_slow_to_say_hello_in_http2_gets_http1(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, "wildburrow.edge.http2")
+
+    async def slow(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if (await reader.readuntil(b"\r\n\r\n")).startswith(b"PRI "):
+            await reader.read()
+        writer.write(OK)
+        await writer.drain()
+        await reader.read()
+
+    tunnel = App(slow, http2=True)
+    async with serving(to(tunnel), wait=0.05, apps=Apps()) as s:
+        assert (await s.visitor.get()).body == b"ok"
+    assert tunnel.http2 is False
+    assert caplog.messages == ["a.example.com answered no HTTP/2, so it gets HTTP/1.1 from now on: TimeoutError"]

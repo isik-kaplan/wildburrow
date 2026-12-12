@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **HTTP/2 to apps that speak it.** The websocket client checks once whether your app speaks HTTP/2 without TLS, and
+  when it does the server speaks HTTP/2 to it: one connection for every visitor, trailers and all, so gRPC works
+  through a tunnel. `--http 1` and `--http 2` skip the check. An HTTP/1.1 app may log the check as `PRI * HTTP/2.0`.
+
 ## [0.9.0] - 2026-12-12
 
 ### Added

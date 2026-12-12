@@ -47,6 +47,7 @@ class Edge:
         self._proxy_from = proxy_from
         self._scheme = "http" if tls is None else "https"
         self._server: asyncio.Server | None = None
+        self._apps = http2.Apps()
         self._handlers: set[asyncio.Task[None]] = set()
 
     @property
@@ -65,6 +66,7 @@ class Edge:
         for handler in list(self._handlers):
             handler.cancel()
         await asyncio.gather(*self._handlers, return_exceptions=True)
+        self._apps.close()
 
     async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> Peer | None:
         peer = Peer(*writer.get_extra_info("peername")[:2])
@@ -126,6 +128,7 @@ class Edge:
             watch=watch,
             limit=self._max_header_bytes,
             timeout=self._header_timeout,
+            apps=self._apps,
         ).run()
 
     async def _body(self, reader: asyncio.StreamReader, size: int) -> bytes:

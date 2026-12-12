@@ -43,8 +43,9 @@ owns the domain through DNS-01:
 - Port 80 redirects bound names to HTTPS, and port 443 terminates TLS, picking the certificate by SNI.
 - A request whose `Host` isn't covered by the certificate of its connection gets `421`.
 - Browsers get HTTP/2 on port 443, so a page asking for hundreds of files gets them all at once rather than six at a
-  time. Your app still sees HTTP/1.1: each request goes to it over a tunnel stream that's kept open for the next one.
-  WebSockets, and clients that don't ask for HTTP/2, stay on HTTP/1.1.
+  time. An app that speaks HTTP/2 without TLS gets it too, over one connection for every visitor, when its client
+  says so (see [client.md](client.md)); any other app sees HTTP/1.1, each request going over a tunnel stream that's
+  kept open for the next one. WebSockets, and clients that don't ask for HTTP/2, stay on HTTP/1.1.
 - Certificates for `*.<parent>` are issued the first time a name under that parent is bound, and renewed while in use.
 - Try `--acme-directory=https://acme-staging-v02.api.letsencrypt.org/directory` until the first certificate comes
   through, so a mistake doesn't run into Let's Encrypt's rate limits.

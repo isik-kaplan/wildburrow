@@ -1,8 +1,9 @@
 import asyncio
+import contextlib
 import getpass
 import os
 import signal
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -11,9 +12,12 @@ import pytest
 from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
 from websockets.frames import Close
 
+from tests.conftest import free_port
+from tests.h2app import H2App, listening
 from wildburrow import protocol
 from wildburrow.client import websocket
 from wildburrow.client.config import ClientConfig
+from wildburrow.client.http2 import Http
 from wildburrow.client.locking import LockRequest
 from wildburrow.client.retry import Backoff
 from wildburrow.client.websocket import Client, ClientError, hello, identity_file, sign, websocket_base
@@ -424,7 +428,7 @@ def test_run_hands_the_tunnel_to_the_client(monkeypatch: pytest.MonkeyPatch) -> 
 
     class Recording:
         def __init__(self, *args: object, **kwargs: object) -> None:
-            seen.append((*args, kwargs.get("lock"), kwargs.get("index")))
+            seen.append((*args, kwargs.get("lock"), kwargs.get("index"), kwargs.get("http")))
 
         async def run(self) -> int:
             return 5
@@ -433,10 +437,10 @@ def test_run_hands_the_tunnel_to_the_client(monkeypatch: pytest.MonkeyPatch) -> 
     config = ClientConfig("s", auth="token", url="http://s")
     lock = LockRequest({"alice": "x"})
     assert websocket.run(config, 9, ["a"], "127.0.0.1") == 5
-    assert websocket.run(config, 9, ["a"], "127.0.0.1", str.upper, lock, False) == 5
+    assert websocket.run(config, 9, ["a"], "127.0.0.1", str.upper, lock, False, Http.HTTP2) == 5
     assert seen == [
-        (config, 9, ["a"], "127.0.0.1", getpass.getpass, None, None),
-        (config, 9, ["a"], "127.0.0.1", str.upper, lock, False),
+        (config, 9, ["a"], "127.0.0.1", getpass.getpass, None, None, Http.AUTO),
+        (config, 9, ["a"], "127.0.0.1", str.upper, lock, False, Http.HTTP2),
     ]
 
 
@@ -910,21 +914,25 @@ async def test_joining_sends_the_invite_before_any_login() -> None:
 @pytest.mark.parametrize(
     ("control", "message"),
     [
-        (FakeControl([protocol.encode("joined", error="that invite can't be used")]), "that invite can't be used"),
         (
-            Refused(Close(protocol.CLOSE_PROTOCOL_ERROR, "expected hello")),
+            lambda: FakeControl([protocol.encode("joined", error="that invite can't be used")]),
+            "that invite can't be used",
+        ),
+        (
+            lambda: Refused(Close(protocol.CLOSE_PROTOCOL_ERROR, "expected hello")),
             "s takes no invites; it needs 0.6.0 or later",
         ),
         (
-            Refused(Close(1011, "oops")),
+            lambda: Refused(Close(1011, "oops")),
             "s closed the connection: received 1011 (internal error) oops; no close frame sent",
         ),
-        (Refused(None), "s closed the connection: no close frame received or sent"),
+        (lambda: Refused(None), "s closed the connection: no close frame received or sent"),
     ],
 )
-async def test_a_join_that_doesnt_happen_says_why(control: FakeControl, message: str) -> None:
+async def test_a_join_that_doesnt_happen_says_why(control: Callable[[], FakeControl], message: str) -> None:
+    # Made for each run, since a control is used up.
     with pytest.raises(ClientError) as error:
-        await websocket.join(ClientConfig("s", url="http://s"), {"code": "wbi_x"}, fake_connector(control))
+        await websocket.join(ClientConfig("s", url="http://s"), {"code": "wbi_x"}, fake_connector(control()))
     assert str(error.value) == message
 
 
@@ -951,3 +959,211 @@ async def test_managing_users_asks_a_server_new_enough_for_it(
     config = ClientConfig("s")
     assert await call(config, *args, input, print) == {}
     assert asked == [(config, *sent[:2], input, print, protocol.USERS, sent[2])]
+
+
+async def test_asking_for_http2_needs_a_server_that_speaks_it() -> None:
+    lines: list[str] = []
+    connector = fake_connector(FakeControl([welcomed_with(protocol.TOKENS)]))
+    config = ClientConfig("s", auth="token", token="t", url="http://s")
+    client = Client(config, 9, ["app"], "127.0.0.1", out=lines.append, connector=connector, http=Http.HTTP2)
+    assert await client.run() == 1
+    assert lines == ["error: s runs an older wildburrow; this needs 0.10.0 or later"]
+
+
+async def test_asking_for_http2_tells_the_server_without_checking() -> None:
+    control = FakeControl([welcomed_with(protocol.HTTP2)])
+    config = ClientConfig("s", auth="token", token="t", url="http://s", reconnect=False)
+    lines: list[str] = []
+    client = Client(
+        config, free_port(), ["app"], "127.0.0.1", out=lines.append, connector=fake_connector(control),
+        http=Http.HTTP2,
+    )  # fmt: skip
+    await client.run()
+    assert control.sent[1:] == [{"type": "bind", "names": ["app"]}, {"type": "app", "http2": True}]
+    assert lines == ["connected as ci", "error: connection lost: the server closed the connection"]
+
+
+async def checked(
+    app: H2App | None, *features: str, http: Http = Http.AUTO, kind: type[FakeControl] = FakeControl
+) -> tuple[list[str], list[dict]]:
+    """What a client says and sends over one session, held open until it's done checking or it's clear it won't."""
+    hold = asyncio.Event()
+    control = kind([welcomed_with(*features)], hold)
+    lines: list[str] = []
+    config = ClientConfig("s", auth="token", token="t", url="http://s", reconnect=False)
+
+    async def run(port: int) -> None:
+        client = Client(
+            config, port, ["app"], "127.0.0.1", out=lines.append, connector=fake_connector(control), http=http,
+            recheck=0.5,
+        )  # fmt: skip
+        task = asyncio.create_task(client.run())
+        async with asyncio.timeout(2):
+            while len(lines) < 2:
+                await asyncio.sleep(0.01)
+        # Room for a message that isn't coming.
+        await asyncio.sleep(0.05)
+        hold.set()
+        await task
+
+    if app is None:
+        async with serving_http1() as port:
+            await run(port)
+    else:
+        async with listening(app) as port:
+            await run(port)
+    return lines, control.sent[2:]
+
+
+@contextlib.asynccontextmanager
+async def serving_http1() -> AsyncIterator[int]:
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.read(100)
+        writer.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    async with server:
+        yield server.sockets[0].getsockname()[1]
+        server.close_clients()
+
+
+async def test_an_app_found_to_speak_http2_is_spoken_to_in_it() -> None:
+    lines, sent = await checked(H2App(), protocol.HTTP2)
+    port = int(lines[1].split(" ")[0].rsplit(":", 1)[1])
+    assert lines[1] == f"127.0.0.1:{port} speaks HTTP/2, which the server speaks to it"
+    assert sent == [{"type": "app", "http2": True}]
+
+
+async def test_an_app_found_to_speak_http1_is_left_to_it() -> None:
+    lines, sent = await checked(None, protocol.HTTP2)
+    assert " speaks HTTP/1.1 (checked with an HTTP/2 hello" in lines[1]
+    assert sent == []
+
+
+@pytest.mark.parametrize(("features", "http"), [((), Http.AUTO), ((protocol.HTTP2,), Http.HTTP1)])
+async def test_nothing_is_checked_for_an_older_server_or_when_http1_is_asked(
+    features: tuple[str, ...], http: Http
+) -> None:
+    app = H2App()
+    lines: list[str] = []
+    control = FakeControl([welcomed_with(*features)])
+    config = ClientConfig("s", auth="token", token="t", url="http://s", reconnect=False)
+    async with listening(app) as port:
+        client = Client(
+            config, port, ["app"], "127.0.0.1", out=lines.append, connector=fake_connector(control), http=http
+        )
+        await client.run()
+    assert app.connections == 0
+    assert control.sent[2:] == []
+
+
+async def test_what_was_found_is_told_again_after_a_reconnect_without_checking_again() -> None:
+    app = H2App()
+    holds = [asyncio.Event(), asyncio.Event()]
+    controls = [FakeControl([welcomed_with(protocol.HTTP2)], hold) for hold in holds]
+    lines: list[str] = []
+    config = ClientConfig("s", auth="token", token="t", url="http://s")
+    async with listening(app) as port:
+        client = Client(
+            config, port, ["app"], "127.0.0.1", out=lines.append, connector=fake_connector(*controls),
+            backoff=NO_WAIT, recheck=0.01,
+        )  # fmt: skip
+        task = asyncio.create_task(client.run())
+        async with asyncio.timeout(2):
+            for control, hold in zip(controls, holds, strict=True):
+                while {"type": "app", "http2": True} not in control.sent:
+                    await asyncio.sleep(0.01)
+                hold.set()
+            await task
+    assert app.connections == 1
+    assert sum(" speaks HTTP/2" in line for line in lines) == 1
+
+
+async def test_an_app_that_isnt_up_yet_is_checked_once_it_is() -> None:
+    port = free_port()
+    app = H2App()
+    hold = asyncio.Event()
+    control = FakeControl([welcomed_with(protocol.HTTP2)], hold)
+    lines: list[str] = []
+    config = ClientConfig("s", auth="token", token="t", url="http://s", reconnect=False)
+    client = Client(
+        config, port, ["app"], "127.0.0.1", out=lines.append, connector=fake_connector(control), recheck=0.01
+    )
+    task = asyncio.create_task(client.run())
+    await asyncio.sleep(0.05)
+    assert control.sent[2:] == []
+    server = await asyncio.start_server(app.handle, "127.0.0.1", port)
+    async with server:
+        async with asyncio.timeout(2):
+            while control.sent[2:] != [{"type": "app", "http2": True}]:
+                await asyncio.sleep(0.01)
+        hold.set()
+        await task
+        server.close_clients()
+
+
+async def test_a_check_still_going_when_the_session_ends_is_stopped() -> None:
+    hold = asyncio.Event()
+    control = FakeControl([welcomed_with(protocol.HTTP2)], hold)
+    lines: list[str] = []
+    config = ClientConfig("s", auth="token", token="t", url="http://s", reconnect=False)
+    client = Client(
+        config, free_port(), ["app"], "127.0.0.1", out=lines.append, connector=fake_connector(control), recheck=0.01
+    )
+    task = asyncio.create_task(client.run())
+    await asyncio.sleep(0.05)
+    hold.set()
+    async with asyncio.timeout(2):
+        await task
+    checks = [t for t in asyncio.all_tasks() if t.get_coro().__qualname__ == "Client._check"]  # type: ignore[union-attr]
+    assert checks == []
+
+
+async def test_the_check_looks_at_the_local_port_as_often_as_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[str, int, float]] = []
+
+    async def check(host: str, port: int, recheck: float) -> bool:
+        asked.append((host, port, recheck))
+        return False
+
+    monkeypatch.setattr(websocket, "listening", check)
+    lines, _ = await checked(None, protocol.HTTP2)
+    port = int(lines[1].split(" ")[0].rsplit(":", 1)[1])
+    assert asked == [("127.0.0.1", port, 0.5)]
+
+
+async def test_a_session_ends_only_once_its_check_has(monkeypatch: pytest.MonkeyPatch) -> None:
+    ended: list[str] = []
+    started, hold = asyncio.Event(), asyncio.Event()
+
+    async def check(host: str, port: int, recheck: float) -> bool:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0.05)
+            ended.append("check")
+        raise AssertionError
+
+    monkeypatch.setattr(websocket, "listening", check)
+    control = FakeControl([welcomed_with(protocol.HTTP2)], hold)
+    config = ClientConfig("s", auth="token", token="t", url="http://s", reconnect=False)
+    client = Client(config, 9, ["app"], "127.0.0.1", out=lambda line: None, connector=fake_connector(control))
+    task = asyncio.create_task(client.run())
+    async with asyncio.timeout(2):
+        await started.wait()
+    hold.set()
+    await task
+    assert ended == ["check"]
+
+
+async def test_a_check_that_finds_the_session_gone_ends_quietly() -> None:
+    class Closing(FakeControl):
+        async def send(self, message: str) -> None:
+            if protocol.decode(message)["type"] == protocol.APP:
+                raise ConnectionClosedOK(None, None)
+            await super().send(message)
+
+    _, sent = await checked(H2App(), protocol.HTTP2, kind=Closing)
+    assert sent == []

@@ -113,6 +113,8 @@ class WebSocketTunnel:
         self.session: Session | None = session
         self.lock: Lock | None = None
         self.index: bool | None = None
+        # Whether its client found its app speaks HTTP/2, which the edge then speaks to it.
+        self.http2 = False
         self.records: list[int] = []
         self._transport = transport
         self._outbox = outbox
@@ -220,6 +222,8 @@ class WebSocketTransport:
                     answer = await self._answer(session, message, command)
                     outbox.put(ANSWERS[message["type"]], **answer)
                     self._ctx.record.answered(command, recorded(answer))
+                elif message["type"] == protocol.APP:
+                    tunnel.http2 = bool(message[protocol.HTTP2])
                 elif message["type"] == "open-failed":
                     waiter = self.pending.get(str(message["id"]))
                     if waiter is not None and not waiter.done():

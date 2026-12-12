@@ -56,6 +56,14 @@ tunnel be indexed: by default only when you pass `--index` (`WILDBURROW_CLIENT_I
 server's default.
 With HTTPS, visitors use `wss://` and your app sees plain `ws://`.
 
+An app that speaks HTTP/2 without TLS (h2c), as Go and gRPC servers can, gets HTTP/2 from the server: every visitor's
+requests share one connection to it, and trailers pass through, so gRPC works. The client finds out once, when your app
+first listens, by sending it HTTP/2's opening bytes, and says what it found. Those bytes can't carry a label, so an
+HTTP/1.1 app may log them as a bad request for `PRI * HTTP/2.0`; that's wildburrow checking. `--http 1`
+(`WILDBURROW_CLIENT_HTTP`) skips the check and keeps HTTP/1.1; `--http 2` skips it and always speaks HTTP/2. If an app
+taken for HTTP/2 doesn't answer in it, the server goes back to HTTP/1.1 for that tunnel. Needs `--transport websocket`
+and a 0.10.0 server; an ssh tunnel's app gets HTTP/1.1.
+
 `--lock alice:pw`, `--lock-guest`, `--link` or `--links 3` locks the tunnel: visitors log in on a page the server serves, with a password or a
 one-time link, before anything reaches your app. See [locks.md](locks.md).
 

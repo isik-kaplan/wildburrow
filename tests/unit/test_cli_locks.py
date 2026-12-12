@@ -17,6 +17,7 @@ from wildburrow.cli.output import when
 from wildburrow.cli.settings import Tunnel
 from wildburrow.client import websocket
 from wildburrow.client.config import ClientConfig, config_path, write_config
+from wildburrow.client.http2 import Http
 from wildburrow.client.locking import TYPED, LockRequest, new_secret
 from wildburrow.locks import FIELDS, PASSWORD_BYTES
 
@@ -572,3 +573,23 @@ def test_the_tunnel_asks_what_it_was_told_about_search_engines(
     assert run(*args) == 0
     [call] = connected.calls
     assert call[6] is index
+
+
+def test_an_ssh_tunnel_cant_be_asked_for_http2(connected: Connected, capsys: pytest.CaptureFixture[str]) -> None:
+    assert run("--transport", "ssh", "--http", "2") == 2
+    assert capsys.readouterr().err == "--http 2 needs --transport websocket; an ssh tunnel's app gets HTTP/1.1\n"
+
+
+@pytest.mark.parametrize("http", ["auto", "1"])
+def test_an_ssh_tunnel_takes_auto_and_http1(connected: Connected, http: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(client_cli.ssh, "run", lambda *args, **kwargs: 5)
+    assert run("--transport", "ssh", "--http", http) == 5
+
+
+@pytest.mark.parametrize(
+    ("args", "http"), [((), Http.AUTO), (("--http", "1"), Http.HTTP1), (("--http", "2"), Http.HTTP2)]
+)
+def test_the_tunnel_speaks_the_http_it_was_told(connected: Connected, args: tuple[str, ...], http: Http) -> None:
+    assert run(*args) == 0
+    [call] = connected.calls
+    assert call[7] is http

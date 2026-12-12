@@ -30,6 +30,7 @@ from h2.settings import SettingCodes, Settings
 
 from wildburrow.core.errors import TunnelUnavailable
 from wildburrow.core.types import Destination, Peer, StreamReader, StreamWriter
+from wildburrow.edge.app import AppConnection, AppGone, Apps, AppUnavailable, Response, recorded, request_headers
 from wildburrow.edge.exchange import (
     CHUNK_SIZE,
     HEADER_CODING,
@@ -160,8 +161,11 @@ class Http2:
         watch: Watch,
         limit: int,
         timeout: float,
+        apps: Apps | None = None,
     ) -> None:
         self._reader, self._writer = visitor
+        # The HTTP/2 connections to apps that speak it, shared with every other visitor's.
+        self._apps = apps
         self._route = route
         self._indexed = indexed
         self._peer = peer
@@ -336,6 +340,10 @@ class Http2:
             return None
 
     async def _forward(self, stream: _Stream, request: Request, route: Route, body: Body) -> None:
+        # An ssh tunnel has no say, and speaks HTTP/1.1; a default of None would say the same as False.
+        speaks = self._apps is not None and getattr(route.tunnel, "http2", False)  # pragma: no mutate
+        if speaks and await self._through_app(self._apps, stream, request, route, body):  # type: ignore[arg-type]
+            return
         idle = self._idle.get(route.tunnel)
         answer = None
         if body is Body.NONE and idle:
@@ -372,6 +380,78 @@ class Http2:
                 self._idle.setdefault(route.tunnel, []).append(upstream)
             else:
                 upstream.writer.close()
+
+    async def _through_app(self, apps: Apps, stream: _Stream, request: Request, route: Route, body: Body) -> bool:
+        """Relays a request over HTTP/2 to an app that speaks it; False when it turns out not to, after all."""
+        try:
+            app = await apps.get(route.tunnel, self._peer, self._timeout)
+        except AppUnavailable as exc:
+            log.info("%s answered no HTTP/2, so it gets HTTP/1.1 from now on: %s", request.host, exc)
+            route.tunnel.http2 = False  # type: ignore[attr-defined]
+            return False
+        except TunnelUnavailable as exc:
+            log.info("could not reach the client for %s: %s", request.host, exc)
+            await self._failed(stream, request, route)
+            return True
+        self.watch.crossed(IN, route.head)
+        try:
+            app_id, response = await app.request(request_headers(route.head), end=body is Body.NONE)
+        except AppGone as exc:
+            log.info("bad response through a tunnel: %s", exc)
+            await self._failed(stream, request, route)
+            return True
+        sending = None if body is Body.NONE else asyncio.ensure_future(self._upload_app(stream, app, app_id))
+        try:
+            try:
+                headers = await response.headers
+                # h2 makes sure there is one, but not that it's a number.
+                status = dict(headers)[b":status"]
+                if not status.isdigit():
+                    raise AppGone(f"malformed status {status!r}")
+            except AppGone as exc:
+                log.info("bad response through a tunnel: %s", exc)
+                await self._failed(stream, request, route)
+                return True
+            await self._relay_app(stream, request, route, app, app_id, response, status, headers)
+        finally:
+            if sending is not None:
+                sending.cancel()
+            await app.done(app_id)
+        return True
+
+    async def _upload_app(self, stream: _Stream, app: AppConnection, app_id: int) -> None:
+        """Sends the app the request's body over HTTP/2, as the visitor sends it."""
+        while (item := await stream.body.get()) is not None:
+            data, size = item
+            self.watch.crossed(IN, data)
+            await app.send(app_id, data)
+            self._conn.acknowledge_received_data(size, stream.id)
+            await self._flush()
+        await app.end(app_id)
+
+    async def _relay_app(
+        self, stream: _Stream, request: Request, route: Route, app: AppConnection, app_id: int,
+        response: Response, status: bytes, headers: list[tuple[bytes, bytes]],
+    ) -> None:  # fmt: skip
+        """Relays the app's HTTP/2 response, trailers and all."""
+        self.watch.answered(request, route.entry, int(status))
+        fields = [(name, value) for name, value in headers if not name.startswith(b":")]
+        if not self._indexed(route.tunnel):
+            fields.append((NOINDEX[0].lower().encode(), NOINDEX[1].encode()))
+        self.watch.crossed(OUT, recorded(status, fields))
+        self._conn.send_headers(stream.id, [(b":status", status), *fields])
+        await self._flush()
+        while (item := await response.body.get()) is not None:
+            data, size = item
+            self.watch.crossed(OUT, data)
+            await self.send(stream.id, data)
+            await app.taken(app_id, size)
+        if response.failure is not None:
+            raise BadMessage(str(response.failure))
+        if response.trailers:
+            self._conn.send_headers(stream.id, response.trailers, end_stream=True)
+        else:
+            self._conn.end_stream(stream.id)
 
     async def _failed(self, stream: _Stream, request: Request, route: Route) -> None:
         self.watch.answered(request, route.entry, HTTPStatus.BAD_GATEWAY.value)
