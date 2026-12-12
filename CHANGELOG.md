@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-12
+
 ### Added
 
 - **HTTP/2 for visitors over HTTPS.** A page that asks for many files, like a dev server's unbundled modules, gets
