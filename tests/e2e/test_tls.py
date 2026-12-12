@@ -5,6 +5,7 @@ import ssl
 import struct
 from collections.abc import AsyncIterator
 
+import httpx
 import pytest
 from cryptography import x509
 
@@ -64,6 +65,29 @@ async def test_certificates_are_issued_per_wildcard(
     response, cert = await https(running, pebble, f"api.bar.foo.{DOMAIN}", f"API.bar.foo.{DOMAIN}:443")
     assert response.startswith(b"HTTP/1.1 200 OK")
     assert san(cert) == [f"*.bar.foo.{DOMAIN}"]
+
+
+async def test_browsers_get_http2_through_a_tunnel(
+    start_server: StartServer, connect: Connect, backend: Backend, pebble: acme_env.Pebble, tls_env: dict[str, str]
+) -> None:
+    running = await start_server(**tls_env)
+    client = await connect(running.ssh_port, "key", *forward("*.foo", backend.port))
+    await client.line("ready: https://*.foo.")
+    context = ssl.create_default_context(cadata=await asyncio.to_thread(pebble.root))
+    async with httpx.AsyncClient(http2=True, http1=False, verify=context, trust_env=False, timeout=TIMEOUT) as h2:
+
+        async def fetch(host: str, path: str) -> httpx.Response:
+            url = f"https://127.0.0.1:{running.https_port}{path}"
+            return await h2.get(url, headers={"Host": host}, extensions={"sni_hostname": host})
+
+        replies = await asyncio.gather(*(fetch(f"a.foo.{DOMAIN}", f"/{i}") for i in range(30)))
+        # Another host the same certificate covers, as a browser would send on the same connection.
+        other = await fetch(f"b.foo.{DOMAIN}", "/b")
+    assert {reply.http_version for reply in replies} == {"HTTP/2"}
+    assert [reply.content for reply in replies] == [f"GET /{i} HTTP/1.1".encode() for i in range(30)]
+    assert other.content == b"GET /b HTTP/1.1"
+    assert replies[0].headers["x-robots-tag"] == "noindex, nofollow"
+    assert f"host: b.foo.{DOMAIN}".encode() in backend.requests[-1]
 
 
 async def test_plain_http_redirects_bound_names_only(

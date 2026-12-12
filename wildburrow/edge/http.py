@@ -11,8 +11,8 @@ from wildburrow.core.errors import TunnelUnavailable
 from wildburrow.core.locks import Lock
 from wildburrow.core.names import host_labels
 from wildburrow.core.types import Destination, Peer, bound_port
-from wildburrow.edge import gate, proxy
-from wildburrow.edge.exchange import Answer, Exchange, Forward, ReadBody, status_of
+from wildburrow.edge import gate, http2, proxy
+from wildburrow.edge.exchange import Answer, Exchange, Forward, ReadBody, Route, status_of
 from wildburrow.edge.messages import HEAD_END, JSON, BadRequest, Request, parse_request, response
 from wildburrow.edge.watch import Counted, Watch
 from wildburrow.store.record import OUT
@@ -97,6 +97,9 @@ class Edge:
             arrived = Peer(*writer.get_extra_info("peername")[:2])
             via = None if self._proxy_from is None else arrived.host
             watch = Watch(self._ctx.record, self._ctx.record.connection_opened(self._scheme, peer, via))
+            if self._tls is not None and writer.get_extra_info("ssl_object").selected_alpn_protocol() == http2.ALPN:
+                await self._multiplexed(peer, reader, writer, watch)
+                return
             reply = await self._serve(peer, reader, writer, watch)
             if reply is not None:
                 if watch.request is not None:
@@ -110,6 +113,20 @@ class Edge:
             if watch is not None:
                 watch.closed()
             writer.close()
+
+    async def _multiplexed(
+        self, peer: Peer, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, watch: Watch
+    ) -> None:
+        presented = writer.get_extra_info("ssl_object").context
+        await http2.Http2(
+            (reader, writer),
+            route=lambda request, head, body: self._route(request, head, presented, watch, body),
+            indexed=self._ctx.indexed,
+            peer=peer,
+            watch=watch,
+            limit=self._max_header_bytes,
+            timeout=self._header_timeout,
+        ).run()
 
     async def _body(self, reader: asyncio.StreamReader, size: int) -> bytes:
         async with asyncio.timeout(self._header_timeout):
@@ -133,11 +150,31 @@ class Edge:
             log.info("bad request from %s: %s", peer.host, exc)
             return response(HTTPStatus.BAD_REQUEST)
         watch.request = request
+        presented = None if self._tls is None else writer.get_extra_info("ssl_object").context
+        routed = await self._route(request, head, presented, watch, lambda size: self._body(reader, size))
+        if isinstance(routed, bytes):
+            return routed
+        try:
+            upstream = await routed.tunnel.open_stream(peer)
+        except TunnelUnavailable as exc:
+            log.info("could not reach the client for %s: %s", request.host, exc)
+            return response(HTTPStatus.BAD_GATEWAY)
+        admit = lambda later, as_sent, read: self._admit(later, as_sent, read, request, routed.lock)  # noqa: E731
+        tag = not self._ctx.indexed(routed.tunnel)
+        exchange = Exchange(
+            (reader, writer), upstream, limit=self._max_header_bytes, tag=tag, admit=admit, refuse=response,
+            watch=watch,
+        )  # fmt: skip
+        watch.request = None
+        await exchange.run(routed.head, request, routed.entry)
+        return None
 
-        if self._tls is not None:
-            presented = writer.get_extra_info("ssl_object").context
-            if presented is not self._ctx.certs.context_for(request.host):  # type: ignore[union-attr]
-                return response(HTTPStatus.MISDIRECTED_REQUEST)
+    async def _route(
+        self, request: Request, head: bytes, presented: ssl.SSLContext | None, watch: Watch, body: ReadBody
+    ) -> bytes | Route:
+        """Where a request goes, whichever HTTP it came over: the edge's own response to it, or a tunnel's app."""
+        if self._tls is not None and presented is not self._ctx.certs.context_for(request.host):
+            return response(HTTPStatus.MISDIRECTED_REQUEST)
         labels = host_labels(request.host, self._ctx.domain)
         # Any host but a tunnel's, so a tunnel's own app keeps every path.
         if labels is None and request.target == protocol.INFO_PATH:
@@ -157,7 +194,6 @@ class Edge:
             watch.tunnel = records[-1]
         if self._mode is Mode.REDIRECT:
             return response(HTTPStatus.PERMANENT_REDIRECT, {"Location": f"https://{request.host}{request.target}"})
-        body = lambda size: self._body(reader, size)  # noqa: E731
         if homes:
             return await gate.home(self._ctx, request, body)
         entry = None
@@ -166,21 +202,8 @@ class Edge:
             if isinstance(outcome, bytes):
                 return outcome
             head, entry = outcome.head, outcome.entry
-
-        try:
-            upstream = await tunnel.open_stream(peer)
-        except TunnelUnavailable as exc:
-            log.info("could not reach the client for %s: %s", request.host, exc)
-            return response(HTTPStatus.BAD_GATEWAY)
-        admit = lambda later, as_sent, read: self._admit(later, as_sent, read, request, lock)  # noqa: E731
-        tag = not self._ctx.indexed(tunnel)
-        exchange = Exchange(
-            (reader, writer), upstream, limit=self._max_header_bytes, tag=tag, admit=admit, refuse=response,
-            watch=watch,
-        )  # fmt: skip
-        watch.request = None
-        await exchange.run(head, request, entry)
-        return None
+        assert tunnel is not None  # noqa: S101
+        return Route(tunnel, head, entry, lock)
 
     async def _admit(
         self, request: Request, head: bytes, read: ReadBody, first: Request, lock: Lock | None

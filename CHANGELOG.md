@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **HTTP/2 for visitors over HTTPS.** A page that asks for many files, like a dev server's unbundled modules, gets
+  them all at once instead of six at a time: about four times faster through a tunnel with a 30 ms round trip. Apps
+  still get HTTP/1.1, over tunnel streams kept open between requests. WebSockets stay on HTTP/1.1.
+
 ## [0.8.0] - 2026-11-24
 
 ### Added

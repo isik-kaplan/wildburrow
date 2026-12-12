@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from enum import Enum
 from http import HTTPStatus
 
-from wildburrow.core.locks import Entry
-from wildburrow.core.types import StreamReader, StreamWriter
+from wildburrow.core.locks import Entry, Lock
+from wildburrow.core.types import Destination, StreamReader, StreamWriter
 from wildburrow.edge.messages import HEAD_END, NOINDEX, BadRequest, Request, parse_request
 from wildburrow.edge.watch import Counted, Watch
 from wildburrow.store.record import IN, OUT
@@ -208,6 +208,16 @@ async def _copy_chunks(source: Buffer, writer: StreamWriter) -> None:
         writer.write(line)
     writer.write(LINE_END)
     await writer.drain()
+
+
+@dataclass(frozen=True, slots=True)
+class Route:
+    """A request let through to a tunnel's app, with the head to send it, and who it's from on a locked tunnel."""
+
+    tunnel: Destination
+    head: bytes
+    entry: Entry | None
+    lock: Lock | None
 
 
 @dataclass(frozen=True, slots=True)

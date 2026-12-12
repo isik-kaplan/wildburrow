@@ -12,7 +12,8 @@ from wildburrow.store.record import Recorder
 
 log = logging.getLogger(__name__)
 
-ALPN = ["http/1.1"]
+# HTTP/2 first, for browsers to ask for a page's files all at once.
+ALPN = ["h2", "http/1.1"]
 
 
 def server_context() -> ssl.SSLContext:

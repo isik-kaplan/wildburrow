@@ -25,7 +25,9 @@ sqlite3 /data/wildburrow.db "SELECT host, path, status FROM requests ORDER BY at
   server's log lines.
 - `everything` keeps that and the bytes crossing each tunnel both ways, zlib'd when smaller. That's after TLS and after
   the lock, so what your app's own users send, their passwords and cookies included, ends up in the file.
-  `WILDBURROW_DATABASE_TRAFFIC_MAX` cuts each connection's capture short, marking it truncated.
+  `WILDBURROW_DATABASE_TRAFFIC_MAX` cuts each connection's capture short, marking it truncated. An HTTP/2
+  connection's capture is its requests as your app gets them, in HTTP/1.1, and their responses' heads and data, without
+  chunk sizes; its requests run at once, so their bytes come interleaved.
 - `minimal` keeps only what's live, each row going as it ends: no history.
 - Nothing secret is kept but invited users' password hashes (argon2, salted): no lock secret, password, token, link
   key, invite or hand-off code, only digests of them, and a link's key is cut out of the paths and answers recorded.
