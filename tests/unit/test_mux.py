@@ -122,34 +122,65 @@ async def test_a_reader_that_cannot_grant_still_reads() -> None:
     assert len(await client.read()) == WINDOW
 
 
-async def test_a_refused_stream_fails_its_open_and_is_forgotten() -> None:
+async def test_a_stream_is_written_to_before_the_client_answers() -> None:
     pair = Pair()
-    opening = asyncio.create_task(pair.server.open(pair.wait))
+    pair.up.held = True
+    stream = await pair.server.open(pair.wait)
+    stream.write(b"GET /")
+    await stream.drain()
+    assert pair.down.sent == [frame(OPEN, 1), frame(DATA, 1, b"GET /")]
+    [theirs] = pair.opened
+    assert await theirs.read() == b"GET /"
+
+
+async def test_a_refused_stream_fails_its_reads_and_drops_what_is_written() -> None:
+    pair = Pair()
+    stream = await pair.server.open(pair.wait)
+    stream.write(b"x" * (WINDOW + 1))
+    draining = asyncio.create_task(stream.drain())
     await settle()
-    [stream] = pair.opened
-    await pair.client.refuse(stream)
-    with pytest.raises(TunnelUnavailable, match=r"^the client could not reach its local port$"):
-        await opening
+    assert not draining.done()
+    [theirs] = pair.opened
+    await pair.client.refuse(theirs)
+    await draining
     assert pair.up.sent == [frame(FAILED, 1)]
     assert pair.server._streams == pair.client._streams == pair.server._answers == {}
-    stream.write(b"x")
-    with pytest.raises(BrokenPipeError, match=r"^the client could not reach its local port$"):
-        await stream.drain()
+    for _ in range(2):
+        with pytest.raises(TunnelUnavailable, match=r"^the client could not reach its local port$"):
+            await stream.read()
+    sent = len(pair.down.sent)
+    stream.write(b"more")
+    stream.write_eof()
+    await stream.drain()
+    stream.close()
     await settle()
+    assert len(pair.down.sent) == sent
     assert pair.up.sent == [frame(FAILED, 1)]
 
 
-async def test_an_open_unanswered_in_time_is_closed() -> None:
+async def test_an_open_unanswered_in_time_fails_and_is_closed() -> None:
     pair = Pair(wait=0.05)
     pair.up.held = True
+    stream = await pair.server.open(pair.wait)
     with pytest.raises(TunnelUnavailable, match=r"^the client did not open a stream in time$"):
-        await pair.server.open(pair.wait)
+        await stream.read()
     await settle()
     assert pair.down.sent == [frame(OPEN, 1), frame(CLOSE, 1)]
     assert pair.server._streams == pair.server._answers == {}
-    [stream] = pair.opened
-    assert await stream.read() == b""
+    [theirs] = pair.opened
+    assert await theirs.read() == b""
     pair.server.feed(frame(OPENED, 1))
+
+
+async def test_a_stream_closed_before_its_answer_stops_waiting_for_it() -> None:
+    pair = Pair(wait=0.05)
+    pair.up.held = True
+    stream = await pair.server.open(pair.wait)
+    stream.close()
+    await asyncio.sleep(0.1)
+    assert pair.down.sent == [frame(OPEN, 1), frame(CLOSE, 1)]
+    assert pair.server._streams == pair.server._answers == {}
+    assert await stream.read() == b""
 
 
 async def test_an_open_over_a_gone_connection_fails() -> None:
@@ -158,7 +189,7 @@ async def test_an_open_over_a_gone_connection_fails() -> None:
     with pytest.raises(TunnelUnavailable) as failed:
         await pair.server.open(pair.wait)
     assert str(failed.value) == str(GONE)
-    await settle()
+    pair.server.end("gone")
     assert pair.server._streams == pair.server._answers == {}
 
 
@@ -167,20 +198,19 @@ async def test_an_ended_mux_ends_its_streams_and_opens_no_more() -> None:
     server, client = await pair.open()
     server.write(b"x" * WINDOW)
     await server.drain()
-    opening = asyncio.create_task(pair.server.open(pair.wait))
-    await settle()
+    pending = await pair.server.open(pair.wait)
     writing = asyncio.create_task(server.drain())
     server.write(b"more")
     await settle()
     pair.server.end("the client went away")
     with pytest.raises(TunnelUnavailable, match=r"^the client went away$"):
-        await opening
+        await pending.read()
     with pytest.raises(BrokenPipeError, match=r"^the client went away$"):
         await writing
     assert await server.read() == b""
     with pytest.raises(TunnelUnavailable, match=r"^the client went away$"):
         await pair.server.open(pair.wait)
-    assert pair.server._streams == {}
+    assert pair.server._streams == pair.server._answers == {}
     pair.client.end("the connection to the server closed")
     assert len(await client.read()) == WINDOW
     assert await client.read() == b""
@@ -336,10 +366,9 @@ async def test_credit_adds_to_what_is_left() -> None:
 
 async def test_a_stream_refused_after_its_end_is_still_refused() -> None:
     pair = Pair()
-    opening = asyncio.create_task(pair.server.open(pair.wait))
-    await settle()
-    [stream] = pair.opened
+    stream = await pair.server.open(pair.wait)
+    [theirs] = pair.opened
     pair.client.end("gone")
-    await pair.client.refuse(stream)
+    await pair.client.refuse(theirs)
     with pytest.raises(TunnelUnavailable, match=r"^the client could not reach its local port$"):
-        await opening
+        await stream.read()

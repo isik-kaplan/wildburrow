@@ -10,10 +10,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **Requests over websocket share the client's connection.** Every visitor's request goes inside the websocket the
-  client already keeps open, as it does over ssh, instead of opening a websocket of its own: one round trip before it
-  reaches your app instead of a new TLS connection's three or more, and one connection through an HTTPS proxy. Each
-  request gets its own share of the connection, so a visitor reading slowly holds up nobody else. Clients before
-  0.11.0, and a client meeting an older server, keep a websocket for each request.
+  client already keeps open, as it does over ssh, instead of opening a websocket of its own, and goes at once instead
+  of after a new TLS connection's three round trips or more: a fresh visitor's first request is answered about four
+  times sooner over a 40 ms round trip. A tunnel uses one connection through an HTTPS proxy. Each request gets its own
+  share of the connection, so a visitor reading slowly holds up nobody else, and a port your app doesn't listen on is
+  still a 502. Clients before 0.11.0, and a client meeting an older server, keep a websocket for each request.
 
 ### Fixed
 

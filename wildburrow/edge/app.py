@@ -24,6 +24,7 @@ from h2.events import (
 )
 from h2.exceptions import H2Error
 
+from wildburrow.core.errors import TunnelUnavailable
 from wildburrow.core.types import Destination, Peer, StreamReader, StreamWriter
 from wildburrow.edge.exchange import LINE_END
 from wildburrow.edge.messages import HEAD_END
@@ -102,7 +103,7 @@ class AppConnection:
         connection = cls(reader, writer)
         try:
             await connection._start(wait)
-        except AppUnavailable:
+        except AppUnavailable, TunnelUnavailable:
             writer.close()
             raise
         except (OSError, TimeoutError, H2Error) as exc:

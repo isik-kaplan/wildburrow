@@ -1,9 +1,10 @@
 """Many tunnel streams over the one websocket a client keeps with its server, from 0.11.0.
 
 A stream is a run of binary messages on the control connection, beside its JSON text: a kind, the stream's id and a
-payload. The server opens a stream, and the client answers whether its app took the connection. Each side sends a
-stream only as many bytes as the other has room for, and grants more as it reads, so a visitor who reads slowly holds
-up only their own stream.
+payload. The server opens a stream and sends the request right behind the open, and the client answers whether its
+app took the connection: a stream the app never took fails its first read, so the edge can still answer 502. Each side
+sends a stream only as many bytes as the other has room for, and grants more as it reads, so a visitor who reads slowly
+holds up only their own stream.
 """
 
 import asyncio
@@ -54,6 +55,8 @@ class Stream:
         self._ending = False
         # Why writing can't go on, once it can't.
         self._broken: str | None = None
+        # Why the app never took the stream, if it didn't: what's read raises it, and what's written goes nowhere.
+        self._failure: TunnelUnavailable | None = None
         self._readable = asyncio.Event()
         self._writable = asyncio.Event()
 
@@ -61,6 +64,8 @@ class Stream:
         while not self._buffer and not self._eof:
             self._readable.clear()
             await self._readable.wait()
+        if self._failure is not None:
+            raise self._failure
         size = len(self._buffer) if n < 0 else n
         chunk = bytes(self._buffer[:size])
         del self._buffer[:size]
@@ -85,19 +90,29 @@ class Stream:
             while not self._credit and self._broken is None:
                 self._writable.clear()
                 await self._writable.wait()
+            if self._dropped():
+                return
             self._check()
             size = min(len(self._outgoing), self._credit, FRAME)
             payload = bytes(self._outgoing[:size])
             del self._outgoing[:size]
             self._credit -= size
             await self._mux.send(frame(DATA, self.id, payload))
-        if self._ending:
+        if self._ending and not self._dropped():
             self._check()
             self._ending = False
             await self._mux.send(frame(EOF, self.id))
 
     def close(self) -> None:
         self._mux.closed(self)
+
+    def _dropped(self) -> bool:
+        """Whether what's written is dropped, the app having never taken the stream; reading says why."""
+        if self._failure is None:
+            return False
+        self._outgoing.clear()
+        self._ending = False
+        return True
 
     def _check(self) -> None:
         if self._broken is not None:
@@ -122,6 +137,11 @@ class Stream:
         self._ended()
         self._writable.set()
 
+    def _fail(self, failure: TunnelUnavailable) -> None:
+        self._failure = failure
+        # Only reading says why: what's written to a stream that failed is dropped, not refused.
+        self._broke(str(failure))  # pragma: no mutate
+
 
 class Mux:
     """The streams on one connection, by id."""
@@ -131,7 +151,8 @@ class Mux:
         # What the client does with a stream the server opens; None on the server, which opens them.
         self._opened = opened
         self._streams: dict[int, Stream] = {}
-        self._answers: dict[int, asyncio.Future[None]] = {}
+        # The server's streams the client hasn't answered yet, and when each stops waiting.
+        self._answers: dict[int, asyncio.TimerHandle] = {}
         self._last = 0
         self._ended: str | None = None
         self._closing: set[asyncio.Task[None]] = set()
@@ -148,32 +169,31 @@ class Mux:
             await self.send(data)
 
     async def open(self, wait: float) -> Stream:
-        """A new stream to the client's app, once the client says, within `wait` seconds, that the app took it."""
+        """A new stream to the client's app, to write to at once. Its first read fails unless the client says, within
+        `wait` seconds, that the app took it."""
         if self._ended is not None:
             raise TunnelUnavailable(self._ended)
         self._last += 1
         stream = self._streams[self._last] = Stream(self, self._last)
-        answer = self._answers[stream.id] = asyncio.get_running_loop().create_future()
+        self._answers[stream.id] = asyncio.get_running_loop().call_later(wait, self._expired, stream)
         try:
             await self.send(frame(OPEN, stream.id))
-            async with asyncio.timeout(wait):
-                await answer
-        except TimeoutError:
-            stream.close()
-            raise TunnelUnavailable("the client did not open a stream in time") from None
         except BrokenPipeError as exc:
-            stream.close()
+            # The connection is gone, and its end lets go of the stream.
             raise TunnelUnavailable(str(exc)) from exc
-        finally:
-            del self._answers[stream.id]
         return stream
+
+    def _expired(self, stream: Stream) -> None:
+        del self._answers[stream.id]
+        stream._fail(TunnelUnavailable("the client did not open a stream in time"))
+        del self._streams[stream.id]
+        self._later(frame(CLOSE, stream.id))
 
     async def accept(self, stream: Stream) -> None:
         await self.quietly(frame(OPENED, stream.id))
 
     async def refuse(self, stream: Stream) -> None:
         self._streams.pop(stream.id, None)
-        stream._broke(UNREACHABLE)
         await self.quietly(frame(FAILED, stream.id))
 
     def closed(self, stream: Stream) -> None:
@@ -181,10 +201,15 @@ class Mux:
         if stream._broken is None:
             del self._streams[stream.id]
             stream._broke("the stream is closed")
-            task = asyncio.create_task(self.quietly(frame(CLOSE, stream.id)))
-            # Only keeps the task from being collected before the frame goes out.
-            self._closing.add(task)  # pragma: no mutate
-            task.add_done_callback(self._closing.discard)  # pragma: no mutate
+            if (answer := self._answers.pop(stream.id, None)) is not None:
+                answer.cancel()
+            self._later(frame(CLOSE, stream.id))
+
+    def _later(self, data: bytes) -> None:
+        task = asyncio.create_task(self.quietly(data))
+        # Only keeps the task from being collected before the frame goes out.
+        self._closing.add(task)  # pragma: no mutate
+        task.add_done_callback(self._closing.discard)  # pragma: no mutate
 
     def feed(self, data: bytes) -> None:
         """Takes in one frame the other side sent."""
@@ -205,14 +230,13 @@ class Mux:
         if stream is None:
             return
         if kind in (OPENED, FAILED):
-            answer = self._answers.get(stream_id)
-            if answer is None or answer.done():
+            answer = self._answers.pop(stream_id, None)
+            if answer is None:
                 raise MuxError(f"stream {stream_id} was answered unasked")
-            if kind == OPENED:
-                answer.set_result(None)
-            else:
+            answer.cancel()
+            if kind == FAILED:
                 del self._streams[stream_id]
-                answer.set_exception(TunnelUnavailable(UNREACHABLE))
+                stream._fail(TunnelUnavailable(UNREACHABLE))
         elif kind == DATA:
             stream._received(payload)
         elif kind == EOF:
@@ -230,9 +254,10 @@ class Mux:
     def end(self, reason: str) -> None:
         """Ends every stream, the connection they went over being gone."""
         self._ended = reason
-        for answer in self._answers.values():
-            if not answer.done():
-                answer.set_exception(TunnelUnavailable(reason))
         for stream in self._streams.values():
-            stream._broke(reason)
+            if (answer := self._answers.pop(stream.id, None)) is not None:
+                answer.cancel()
+                stream._fail(TunnelUnavailable(reason))
+            else:
+                stream._broke(reason)
         self._streams.clear()

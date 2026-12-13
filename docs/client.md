@@ -70,8 +70,8 @@ server goes back to HTTP/1.1 for that tunnel. Needs `--transport websocket` and 
 gets HTTP/1.1.
 
 Over websocket, every visitor's requests travel inside the one connection the client keeps with the server, as they do
-over ssh, so a new request waits one round trip for your app's connection instead of a new TLS connection. A server
-before 0.11.0 gets a websocket for each request instead, as older clients give every server.
+over ssh, so a new request goes at once instead of after a new TLS connection. A server before 0.11.0 gets a websocket
+for each request instead, as older clients give every server.
 
 `--lock alice:pw`, `--lock-guest`, `--link` or `--links 3` locks the tunnel: visitors log in on a page the server serves, with a password or a
 one-time link, before anything reaches your app. See [locks.md](locks.md).

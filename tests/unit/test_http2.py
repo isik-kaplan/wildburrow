@@ -1366,3 +1366,44 @@ async def test_an_app_too_slow_to_say_hello_in_http2_gets_http1(caplog: pytest.L
         assert (await s.visitor.get()).body == b"ok"
     assert tunnel.http2 is False
     assert caplog.messages == ["a.example.com answered no HTTP/2, so it gets HTTP/1.1 from now on: TimeoutError"]
+
+
+class Untaken:
+    """A tunnel whose streams open at once, then turn out to reach no app, as a multiplexed one's do."""
+
+    def __init__(self, http2: bool = False) -> None:
+        self.http2 = http2
+        self.written: list[bytes] = []
+
+    async def open_stream(self, peer: Peer) -> tuple[Untaken, Untaken]:
+        return self, self
+
+    async def read(self, n: int = -1) -> bytes:
+        raise TunnelUnavailable("the client could not reach its local port")
+
+    def write(self, data: bytes) -> None:
+        self.written.append(data)
+
+    async def drain(self) -> None:
+        pass
+
+    def can_write_eof(self) -> bool:
+        return True
+
+    def write_eof(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize("http2", [False, True])
+async def test_a_stream_no_app_took_is_a_bad_gateway(http2: bool, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, "wildburrow.edge.http2")
+    tunnel = Untaken(http2)
+    async with serving(to(tunnel), apps=Apps()) as s:  # type: ignore[arg-type]
+        assert (await s.visitor.get()).status == 502
+    unreachable = "the client could not reach its local port"
+    assert caplog.messages == [f"could not reach the client for a.example.com: {unreachable}"]
+    assert s.watch.answers == [("/", None, 502)]
+    assert tunnel.written != []

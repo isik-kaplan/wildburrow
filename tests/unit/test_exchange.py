@@ -13,6 +13,7 @@ from hypothesis import strategies as st
 from tests.unit.test_certs import NOW, self_signed
 from tests.unit.test_edge import LOOPBACK, REQUEST, Root, exchange, running
 from tests.unit.test_gate import OTHER, locked
+from tests.unit.test_http2 import Untaken
 from wildburrow.core.context import ServerContext
 from wildburrow.core.indexing import Indexing
 from wildburrow.core.locks import Entry
@@ -639,3 +640,16 @@ async def test_an_upgrade_through_a_lock_is_recorded_with_who(ctx: ServerContext
         locked_app(ctx, ctx.root.port)  # type: ignore[union-attr]
         await visit(ctx, request("/ws", AUTH, "Upgrade: websocket", "Connection: Upgrade", host=OTHER))
     assert seen.calls[-1] == ("request", "/ws", "alice", 101)
+
+
+async def test_a_stream_no_app_took_is_answered_and_recorded_as_a_bad_gateway(
+    ctx: ServerContext, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, "wildburrow.edge.exchange")
+    ctx.record = seen = Seen()
+    ctx.root = Untaken()  # type: ignore[assignment]
+    reply = await visit(ctx, request("/a"))
+    assert reply.startswith(b"HTTP/1.1 502 Bad Gateway\r\n")
+    assert [call for call in seen.calls if call[0] == "request"] == [("request", "/a", None, 502)]
+    unreachable = "the client could not reach its local port"
+    assert caplog.messages == [f"could not reach the client for {HOST}: {unreachable}"]

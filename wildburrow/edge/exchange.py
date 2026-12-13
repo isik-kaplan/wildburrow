@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from enum import Enum
 from http import HTTPStatus
 
+from wildburrow.core.errors import TunnelUnavailable
 from wildburrow.core.locks import Entry, Lock
 from wildburrow.core.types import Destination, StreamReader, StreamWriter
 from wildburrow.edge.messages import HEAD_END, NOINDEX, BadRequest, Request, parse_request
@@ -284,6 +285,13 @@ class Exchange:
         except* BadMessage as bad:
             # The visitor's half stops at what it can't read itself, so this is the app's answer.
             log.info("bad response through a tunnel: %s", bad.exceptions[0])
+        except* TunnelUnavailable as gone:
+            # Only a stream the app never took fails, so it fails at the first response, before anything went back.
+            log.info("could not reach the client for %s: %s", request.host, gone.exceptions[0])
+            reply = self._refuse(HTTPStatus.BAD_GATEWAY)
+            self._watch.answered(request, None, status_of(reply))
+            self._to_visitor.write(reply)
+            await self._to_visitor.drain()
         except* _Done, OSError:
             pass
         finally:

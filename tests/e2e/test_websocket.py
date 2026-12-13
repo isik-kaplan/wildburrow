@@ -935,9 +935,13 @@ async def test_an_open_the_client_leaves_unanswered_is_bad_gateway(
         await logged_in(ws, mux=True)
         assert (await get(running.http_port, f"raw.{DOMAIN}"))[0] == 502
         assert await ws.recv() == mux.frame(mux.OPEN, 1)
+        # The request goes right behind the open, without waiting for the client to answer it.
+        request = await ws.recv()
+        assert request[: mux.HEADER.size] == mux.HEADER.pack(mux.DATA, 1)
+        assert request[mux.HEADER.size :].startswith(b"GET / HTTP/1.1\r\n")
         assert await ws.recv() == mux.frame(mux.CLOSE, 1)
     message = f"could not reach the client for raw.{DOMAIN}: the client did not open a stream in time"
-    assert ("wildburrow.edge.http", logging.INFO, message) in caplog.record_tuples
+    assert ("wildburrow.edge.exchange", logging.INFO, message) in caplog.record_tuples
 
 
 @pytest.mark.parametrize(
@@ -1003,4 +1007,4 @@ async def test_a_client_that_leaves_while_a_stream_opens_is_bad_gateway(
         assert await ws.recv() == mux.frame(mux.OPEN, 1)
     assert (await visiting)[0] == 502
     message = f"could not reach the client for raw.{DOMAIN}: the client went away"
-    assert ("wildburrow.edge.http", logging.INFO, message) in caplog.record_tuples
+    assert ("wildburrow.edge.exchange", logging.INFO, message) in caplog.record_tuples

@@ -371,6 +371,10 @@ class Http2:
                 raise
             log.info("bad response through a tunnel: %s", exc)
             await self._failed(stream, request, route)
+        except TunnelUnavailable as exc:
+            # Only a stream the app never took fails, and it fails before any answer.
+            log.info("could not reach the client for %s: %s", request.host, exc)
+            await self._failed(stream, request, route)
         finally:
             if sending is not None:
                 # The app may answer before taking the whole body, which then isn't sent.
