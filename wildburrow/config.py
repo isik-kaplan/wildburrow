@@ -73,6 +73,8 @@ def load[T](cls: type[T], env: Mapping[str, str], prefix: str) -> T:
 @dataclasses.dataclass(frozen=True, slots=True)
 class ServerSettings:
     domain: str
+    # What apps and visitors see the server called: the lock's names come from it, unless set themselves.
+    name: str = "wildburrow"
     transports: tuple[str, ...] = ("ssh",)
     auth: tuple[str, ...] = ("key",)
     suggested_transport: str = dataclasses.field(default="", metadata={SHOWN: "the first clients can log in over"})

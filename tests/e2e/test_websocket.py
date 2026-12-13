@@ -315,6 +315,30 @@ async def test_the_app_message_says_whether_the_tunnel_speaks_http2(start_server
         assert ws.close_code == 4400
 
 
+async def test_an_http1_app_sees_one_check_in_the_servers_name(
+    start_server: StartServer, credentials: Credentials, ws_env
+) -> None:
+    heads: list[bytes] = []
+
+    async def app(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        heads.append(await reader.readuntil(b"\r\n\r\n"))
+        writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+        writer.close()
+
+    running = await start_server(**ws_env, WILDBURROW_NAME="acme")
+    listener = await asyncio.start_server(app, "127.0.0.1", 0)
+    async with listener:
+        port = listener.sockets[0].getsockname()[1]
+        task, out = start_client(running, client_config(credentials, "token"), port, ["app"])
+        line = await out.wait_for(f"127.0.0.1:{port} speaks")
+        await stop(task)
+        listener.close_clients()
+    assert line.startswith(f"127.0.0.1:{port} speaks HTTP/1.1 (checked with a request for /acme-http2-check,")
+    [head] = heads
+    assert head.startswith(b"OPTIONS /acme-http2-check HTTP/1.1\r\n")
+    assert b"\r\nUser-Agent: acme (checking whether this app speaks HTTP/2)\r\n" in head
+
+
 async def test_streams_need_a_pending_id(start_server: StartServer, ws_env) -> None:
     running = await start_server(**ws_env)
     async with local(running)(f"ws://{DOMAIN}{protocol.DATA_PATH}guess", proxy=None) as ws:
@@ -373,7 +397,12 @@ async def test_the_transport_takes_direct_connections(
     )
     async with await raw_control(running) as ws:
         await ws.send(protocol.encode("hello", method="token", token=TOKEN))
-        assert protocol.decode(await ws.recv()) == {"type": "welcome", "identity": "ci", "features": FEATURES}
+        assert protocol.decode(await ws.recv()) == {
+            "type": "welcome",
+            "identity": "ci",
+            "features": FEATURES,
+            "name": "wildburrow",
+        }
 
 
 async def test_other_root_paths_are_not_found(start_server: StartServer, ws_env) -> None:
@@ -465,8 +494,8 @@ async def test_an_app_that_speaks_http2_gets_it_from_every_visitor_over_one_conn
     assert [reply.content for reply in first] == [f"/{i}".encode() for i in range(20)]
     assert second[0].headers["content-type"] == "application/grpc"
     assert second[0].headers["x-robots-tag"] == "noindex, nofollow"
-    # The check, then the one connection every request from both visitors came over.
-    assert app.connections == 2
+    # The check's request it turned away, its hello, then the one connection every request from both visitors came over.
+    assert app.connections == 3
     assert {dict(headers)[b":authority"] for headers, _ in app.requests} == {
         f"a.foo.{DOMAIN}".encode(), f"b.foo.{DOMAIN}".encode()
     }  # fmt: skip
@@ -587,7 +616,12 @@ async def test_key_logins_answer_a_fresh_challenge_for_this_server(
     await asyncio.wait_for(second.wait_closed(), TIMEOUT)
     assert (second.close_code, second.close_reason) == (protocol.CLOSE_AUTH_FAILED, "authentication failed")
     await first.send(protocol.encode("signature", signature=signature))
-    assert protocol.decode(await first.recv()) == {"type": "welcome", "identity": "laptop", "features": FEATURES}
+    assert protocol.decode(await first.recv()) == {
+        "type": "welcome",
+        "identity": "laptop",
+        "features": FEATURES,
+        "name": "wildburrow",
+    }
     await first.close()
 
 
@@ -602,7 +636,12 @@ async def test_logins_are_welcomed_by_name(start_server: StartServer, ws_env, he
     running = await start_server(**ws_env)
     async with await raw_control(running) as ws:
         await ws.send(protocol.encode("hello", **hello))
-        assert protocol.decode(await ws.recv()) == {"type": "welcome", "identity": identity, "features": FEATURES}
+        assert protocol.decode(await ws.recv()) == {
+            "type": "welcome",
+            "identity": identity,
+            "features": FEATURES,
+            "name": "wildburrow",
+        }
 
 
 @pytest.mark.parametrize("username", ["mallory", "Alice"])

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import asyncssh
 from argon2 import PasswordHasher
 
+from wildburrow import protocol
 from wildburrow.auth.base import Authenticator
 from wildburrow.core.errors import BindRejected
 from wildburrow.core.indexing import Indexing, indexed
@@ -66,6 +67,8 @@ class ServerContext:
     max_depth: int
     data_dir: Path
     authenticator: Authenticator
+    # What the operator calls the server, which clients are told.
+    name: str = protocol.NAME
     registry: Registry = field(default_factory=Registry)
     sessions: Sessions = field(default_factory=Sessions)
     policy: Policy = field(default_factory=Policy)

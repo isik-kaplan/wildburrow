@@ -206,7 +206,7 @@ class WebSocketTransport:
             await connection.close(protocol.CLOSE_AUTH_FAILED, "authentication failed")
             return
         outbox = _Outbox(connection)
-        outbox.put("welcome", identity=identity.name, features=list(protocol.SINCE))
+        outbox.put("welcome", identity=identity.name, features=list(protocol.SINCE), name=self._ctx.name)
         session = self._ctx.open_session(
             identity, "websocket", peer, lambda reason: self._end(connection, reason), client
         )

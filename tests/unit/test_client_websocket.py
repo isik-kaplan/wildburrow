@@ -428,7 +428,7 @@ def test_run_hands_the_tunnel_to_the_client(monkeypatch: pytest.MonkeyPatch) -> 
 
     class Recording:
         def __init__(self, *args: object, **kwargs: object) -> None:
-            seen.append((*args, kwargs.get("lock"), kwargs.get("index"), kwargs.get("http")))
+            seen.append((*args, *(kwargs.get(name) for name in ("lock", "index", "http", "check_path"))))
 
         async def run(self) -> int:
             return 5
@@ -437,10 +437,10 @@ def test_run_hands_the_tunnel_to_the_client(monkeypatch: pytest.MonkeyPatch) -> 
     config = ClientConfig("s", auth="token", url="http://s")
     lock = LockRequest({"alice": "x"})
     assert websocket.run(config, 9, ["a"], "127.0.0.1") == 5
-    assert websocket.run(config, 9, ["a"], "127.0.0.1", str.upper, lock, False, Http.HTTP2) == 5
+    assert websocket.run(config, 9, ["a"], "127.0.0.1", str.upper, lock, False, Http.HTTP2, "/c") == 5
     assert seen == [
-        (config, 9, ["a"], "127.0.0.1", getpass.getpass, None, None, Http.AUTO),
-        (config, 9, ["a"], "127.0.0.1", str.upper, lock, False, Http.HTTP2),
+        (config, 9, ["a"], "127.0.0.1", getpass.getpass, None, None, Http.AUTO, None),
+        (config, 9, ["a"], "127.0.0.1", str.upper, lock, False, Http.HTTP2, "/c"),
     ]
 
 
@@ -1037,7 +1037,7 @@ async def test_an_app_found_to_speak_http2_is_spoken_to_in_it() -> None:
 
 async def test_an_app_found_to_speak_http1_is_left_to_it() -> None:
     lines, sent = await checked(None, protocol.HTTP2)
-    assert " speaks HTTP/1.1 (checked with an HTTP/2 hello" in lines[1]
+    assert " speaks HTTP/1.1 (checked with a request for /wildburrow-http2-check" in lines[1]
     assert sent == []
 
 
@@ -1076,7 +1076,8 @@ async def test_what_was_found_is_told_again_after_a_reconnect_without_checking_a
                     await asyncio.sleep(0.01)
                 hold.set()
             await task
-    assert app.connections == 1
+    # The one check: its request, then its hello.
+    assert app.connections == 2
     assert sum(" speaks HTTP/2" in line for line in lines) == 1
 
 
@@ -1123,21 +1124,23 @@ async def test_a_check_still_going_when_the_session_ends_is_stopped() -> None:
 async def test_the_check_looks_at_the_local_port_as_often_as_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[tuple[str, int, float]] = []
 
-    async def check(host: str, port: int, recheck: float) -> bool:
-        asked.append((host, port, recheck))
+    async def check(host: str, port: int, recheck: float, path: str, user_agent: str) -> bool:
+        asked.append((host, port, recheck, path, user_agent))
         return False
 
     monkeypatch.setattr(websocket, "listening", check)
     lines, _ = await checked(None, protocol.HTTP2)
     port = int(lines[1].split(" ")[0].rsplit(":", 1)[1])
-    assert asked == [("127.0.0.1", port, 0.5)]
+    assert asked == [
+        ("127.0.0.1", port, 0.5, "/wildburrow-http2-check", "wildburrow (checking whether this app speaks HTTP/2)")
+    ]
 
 
 async def test_a_session_ends_only_once_its_check_has(monkeypatch: pytest.MonkeyPatch) -> None:
     ended: list[str] = []
     started, hold = asyncio.Event(), asyncio.Event()
 
-    async def check(host: str, port: int, recheck: float) -> bool:
+    async def check(host: str, port: int, recheck: float, path: str, user_agent: str) -> bool:
         started.set()
         try:
             await asyncio.Event().wait()
@@ -1167,3 +1170,58 @@ async def test_a_check_that_finds_the_session_gone_ends_quietly() -> None:
 
     _, sent = await checked(H2App(), protocol.HTTP2, kind=Closing)
     assert sent == []
+
+
+def welcomed_as(name: object) -> str:
+    return protocol.encode("welcome", identity="ci", features=[protocol.HTTP2], name=name)
+
+
+@pytest.mark.parametrize(
+    ("welcome", "check_path", "path", "user_agent"),
+    [
+        (welcomed_as("acme"), None, "/acme-http2-check", "acme (checking whether this app speaks HTTP/2)"),
+        (welcomed_as("acme"), "/health", "/health", "acme (checking whether this app speaks HTTP/2)"),
+        # A server older than names, or one naming itself what can't go in a request line.
+        (
+            welcomed_with(protocol.HTTP2),
+            None,
+            "/wildburrow-http2-check",
+            "wildburrow (checking whether this app speaks HTTP/2)",
+        ),
+        (
+            welcomed_as("a b\r\nX: y"),
+            None,
+            "/wildburrow-http2-check",
+            "wildburrow (checking whether this app speaks HTTP/2)",
+        ),
+        (welcomed_as(7), None, "/wildburrow-http2-check", "wildburrow (checking whether this app speaks HTTP/2)"),
+    ],
+)
+async def test_the_check_goes_by_the_servers_name_unless_given_a_path(
+    monkeypatch: pytest.MonkeyPatch, welcome: str, check_path: str | None, path: str, user_agent: str
+) -> None:
+    asked: list[tuple[str, str]] = []
+
+    async def check(host: str, port: int, recheck: float, path: str, user_agent: str) -> bool:
+        asked.append((path, user_agent))
+        return False
+
+    monkeypatch.setattr(websocket, "listening", check)
+    hold = asyncio.Event()
+    control = FakeControl([welcome], hold)
+    lines: list[str] = []
+    config = ClientConfig("s", auth="token", token="t", url="http://s", reconnect=False)
+    client = Client(
+        config, 9, ["app"], "127.0.0.1", out=lines.append, connector=fake_connector(control), check_path=check_path
+    )
+    task = asyncio.create_task(client.run())
+    async with asyncio.timeout(2):
+        while len(lines) < 2:
+            await asyncio.sleep(0.01)
+    hold.set()
+    await task
+    assert asked == [(path, user_agent)]
+    assert lines[1] == (
+        f"127.0.0.1:9 speaks HTTP/1.1 (checked with a request for {path}, which --http 1 skips; "
+        "--http 2 if it speaks HTTP/2 but turns down upgrades)"
+    )

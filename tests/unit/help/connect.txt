@@ -17,6 +17,8 @@ Options:
   --retry-max SECONDS             longest wait between reconnects (default: 30)
   --local-host TEXT               where the local port listens (default: localhost)
   --index / --no-index            let search engines index it (default: the server's)
+  --http-check-path PATH          path the HTTP/2 check asks the app for (default: /NAME-
+                                  http2-check, NAME being the server's)
   --http [auto|1|2]               the HTTP to speak to the app: auto checks for HTTP/2 once it
                                   listens; 1 and 2 don't check (default: auto)
   --lock USER[:PASSWORD]          let USER in with PASSWORD, asked for or made up when left out;

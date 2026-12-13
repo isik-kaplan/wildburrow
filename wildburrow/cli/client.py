@@ -28,8 +28,9 @@ from wildburrow.cli.settings import (
 )
 from wildburrow.client import discovery, ssh, websocket
 from wildburrow.client.config import ClientConfig, config_path, forget_login, read_config, write_config
-from wildburrow.client.http2 import Http
+from wildburrow.client.http2 import CHECK_PATH, Http
 from wildburrow.config import PREFIX
+from wildburrow.locks import PATH
 
 TOKEN_ENV = f"{CLIENT_PREFIX}TOKEN"
 # Tokens only travel over websocket; ssh logs in with what ssh itself offers.
@@ -83,8 +84,13 @@ def _connect(port: int, names: tuple[str, ...], settings: Tunnel) -> int:
     config = reach(settings)
     index = None if settings.index is UNSET else settings.index
     http = Http(settings.http)
+    check_path = None if settings.http_check_path is UNSET else settings.http_check_path
+    if check_path is not None and not PATH.fullmatch(check_path):
+        raise Failure(f"--http-check-path: expected a path like {CHECK_PATH}, got {check_path!r}", 2)
     if config.transport == "websocket":
-        return websocket.run(config, port, list(names), settings.local_host, ask.password, lock, index, http)
+        return websocket.run(
+            config, port, list(names), settings.local_host, ask.password, lock, index, http, check_path
+        )
     if lock is not None:
         raise Failure("a locked tunnel needs --transport websocket", 2)
     if index is not None:

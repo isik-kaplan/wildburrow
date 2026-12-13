@@ -58,11 +58,16 @@ With HTTPS, visitors use `wss://` and your app sees plain `ws://`.
 
 An app that speaks HTTP/2 without TLS (h2c), as Go and gRPC servers can, gets HTTP/2 from the server: every visitor's
 requests share one connection to it, and trailers pass through, so gRPC works. The client finds out once, when your app
-first listens, by sending it HTTP/2's opening bytes, and says what it found. Those bytes can't carry a label, so an
-HTTP/1.1 app may log them as a bad request for `PRI * HTTP/2.0`; that's wildburrow checking. `--http 1`
-(`WILDBURROW_CLIENT_HTTP`) skips the check and keeps HTTP/1.1; `--http 2` skips it and always speaks HTTP/2. If an app
-taken for HTTP/2 doesn't answer in it, the server goes back to HTTP/1.1 for that tunnel. Needs `--transport websocket`
-and a 0.10.0 server; an ssh tunnel's app gets HTTP/1.1.
+first listens, and says what it found. It asks with a request your app's log shows as the server's, offering to switch
+to HTTP/2: `OPTIONS /wildburrow-http2-check`, from the user agent
+`wildburrow (checking whether this app speaks HTTP/2)`, with the server's `WILDBURROW_NAME` in place of `wildburrow`.
+`--http-check-path` (`WILDBURROW_CLIENT_HTTP_CHECK_PATH`) asks for another path. An HTTP/1.1 app answers it like any
+request and sees nothing else. Only an app that doesn't answer it in HTTP/1.1, as one speaking nothing but HTTP/2
+doesn't, then gets HTTP/2's opening bytes, which can't carry a name. An app that speaks both but turns down the switch,
+like hyper's, is taken for HTTP/1.1: give it `--http 2`. `--http 1` (`WILDBURROW_CLIENT_HTTP`) skips the check and
+keeps HTTP/1.1; `--http 2` skips it and always speaks HTTP/2. If an app taken for HTTP/2 doesn't answer in it, the
+server goes back to HTTP/1.1 for that tunnel. Needs `--transport websocket` and a 0.10.0 server; an ssh tunnel's app
+gets HTTP/1.1.
 
 `--lock alice:pw`, `--lock-guest`, `--link` or `--links 3` locks the tunnel: visitors log in on a page the server serves, with a password or a
 one-time link, before anything reaches your app. See [locks.md](locks.md).

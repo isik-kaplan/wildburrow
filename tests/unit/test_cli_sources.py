@@ -32,6 +32,7 @@ SAMPLES: dict[str, tuple[tuple[list[str], str, Any], tuple[list[str], str, Any]]
                    (["--local-host", "127.0.0.3"], "127.0.0.3", "127.0.0.3")),
     "index": ((["--index"], "yes", True), (["--no-index"], "no", False)),
     "http": ((["--http", "1"], "1", "1"), (["--http", "2"], "2", "2")),
+    "http_check_path": ((["--http-check-path", "/a"], "/a", "/a"), (["--http-check-path", "/b"], "/b", "/b")),
     "lock": ((["--lock", "a:x"], "a:x", ("a:x",)), (["--lock", "b:y"], "b:y", ("b:y",))),
     "lock_guest": ((["--lock-guest"], "yes", True), ([], "no", False)),
     "link": ((["--link"], "yes", True), ([], "no", False)),

@@ -11,7 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **HTTP/2 to apps that speak it.** The websocket client checks once whether your app speaks HTTP/2 without TLS, and
   when it does the server speaks HTTP/2 to it: one connection for every visitor, trailers and all, so gRPC works
-  through a tunnel. `--http 1` and `--http 2` skip the check. An HTTP/1.1 app may log the check as `PRI * HTTP/2.0`.
+  through a tunnel. `--http 1` and `--http 2` skip the check, which an HTTP/1.1 app logs as
+  `OPTIONS /wildburrow-http2-check`.
+- **`WILDBURROW_NAME`** names the server where apps and visitors see it. The login path, cookie and headers of locks
+  default to names made from it, like `/_acme/login` and `X-Acme-User`, and so does the HTTP/2 check's request; each
+  can still be set on its own, the check's path with `--http-check-path`.
 
 ## [0.9.0] - 2026-12-12
 

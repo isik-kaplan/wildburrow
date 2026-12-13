@@ -16,6 +16,7 @@ Every setting is an option of `serve`, `service install` and `service edit`, and
 | Variable | Default | |
 |---|---|---|
 | `WILDBURROW_DOMAIN` | required | Base domain tunnels live under |
+| `WILDBURROW_NAME` | `wildburrow` | What apps and visitors see the server called: letters, digits and dashes. The lock settings below, and the request clients check apps for HTTP/2 with, take their names from it |
 | `WILDBURROW_TRANSPORTS` | `ssh` | Transport plugins: `ssh`, `websocket` |
 | `WILDBURROW_AUTH` | `key` | Auth plugins, tried in order: `key`, `password`, `token` |
 | `WILDBURROW_SUGGESTED_TRANSPORT` | first that works | The transport `wildburrow login` starts from |
@@ -36,14 +37,15 @@ Every setting is an option of `serve`, `service install` and `service edit`, and
 
 ## Locks
 
-Defaults for every [locked tunnel](locks.md), which a client can change for its own.
+Defaults for every [locked tunnel](locks.md), which a client can change for its own. `NAME` is `WILDBURROW_NAME`:
+with the default, `/_wildburrow/login`, `wildburrow`, `X-Wildburrow-Auth` and `X-Wildburrow-User`.
 
 | Variable | Default | |
 |---|---|---|
-| `WILDBURROW_LOCK_PATH` | `/_wildburrow/login` | Login path on a locked tunnel's hosts |
-| `WILDBURROW_LOCK_COOKIE` | `wildburrow` | Login cookie's name |
-| `WILDBURROW_LOCK_HEADER` | `X-Wildburrow-Auth` | Header scripts log in with, as `USER:PASSWORD` |
-| `WILDBURROW_LOCK_USER_HEADER` | `X-Wildburrow-User` | Header telling the app who logged in |
+| `WILDBURROW_LOCK_PATH` | `/_NAME/login` | Login path on a locked tunnel's hosts |
+| `WILDBURROW_LOCK_COOKIE` | `NAME` | Login cookie's name |
+| `WILDBURROW_LOCK_HEADER` | `X-Name-Auth` | Header scripts log in with, as `USER:PASSWORD` |
+| `WILDBURROW_LOCK_USER_HEADER` | `X-Name-User` | Header telling the app who logged in |
 | `WILDBURROW_LOCK_EXPIRES` | when the browser closes | How long a login lasts, like `12h` |
 | `WILDBURROW_LOCK_CONFIRM_LINKS` | `true` | A one-time link waits for a click |
 | `WILDBURROW_LOCK_PAGE` / `_LINK_PAGE` / `_MESSAGE_PAGE` | built in | Your own pages, usually with `_FILE` |

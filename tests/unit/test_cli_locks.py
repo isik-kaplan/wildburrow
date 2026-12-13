@@ -593,3 +593,19 @@ def test_the_tunnel_speaks_the_http_it_was_told(connected: Connected, args: tupl
     assert run(*args) == 0
     [call] = connected.calls
     assert call[7] is http
+    assert call[8] is None
+
+
+def test_the_check_path_reaches_the_client(connected: Connected) -> None:
+    assert run("--http-check-path", "/health") == 0
+    [call] = connected.calls
+    assert call[8] == "/health"
+
+
+@pytest.mark.parametrize("path", ["health", "/a b", "/"])
+def test_a_check_path_must_be_a_path(connected: Connected, capsys: pytest.CaptureFixture[str], path: str) -> None:
+    assert run("--http-check-path", path) == 2
+    assert capsys.readouterr().err == (
+        f"--http-check-path: expected a path like /wildburrow-http2-check, got {path!r}\n"
+    )
+    assert connected.calls == []

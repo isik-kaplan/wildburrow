@@ -36,6 +36,7 @@ from wildburrow.locks import (
     PASSWORD,
     LockSettings,
     ServerLockSettings,
+    lock_names,
     merged,
     next_links,
     problems,
@@ -572,6 +573,28 @@ def test_the_operators_mistakes_stop_the_server(changes: dict[str, str], message
     with pytest.raises(ConfigError) as error:
         locking(server_env(**changes))
     assert str(error.value) == message
+
+
+def test_a_named_server_names_its_locks_after_itself() -> None:
+    assert lock_names("wildburrow") == {
+        "path": "/_wildburrow/login", "cookie": "wildburrow", "header": "X-Wildburrow-Auth",
+        "user_header": "X-Wildburrow-User",
+    }  # fmt: skip
+    settings = locking({}, "acme-tunnel").settings
+    assert (settings.path, settings.cookie, settings.header, settings.user_header) == (
+        "/_acme-tunnel/login", "acme-tunnel", "X-Acme-Tunnel-Auth", "X-Acme-Tunnel-User"
+    )  # fmt: skip
+
+
+def test_a_lock_name_set_itself_wins_over_the_servers() -> None:
+    settings = locking(server_env(cookie="sid", header="X-Pass"), "ACME").settings
+    assert (settings.path, settings.cookie, settings.header, settings.user_header) == (
+        "/_ACME/login", "sid", "X-Pass", "X-Acme-User"
+    )  # fmt: skip
+
+
+def test_the_default_name_gives_the_built_in_lock_names() -> None:
+    assert locking({}).settings == LockSettings()
 
 
 def test_one_attempt_is_enough() -> None:

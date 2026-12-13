@@ -454,7 +454,7 @@ def test_websocket_transport_runs_the_websocket_client(monkeypatch: pytest.Monke
     cli.main(["login", "s", "--transport", "websocket", "--auth", "token", "--token", "saved"])
     assert cli.main(["3000", "a", "b", "--url", "http://override"]) == 7
     expected = ClientConfig("s", transport="websocket", auth="token", token="from-env", url="http://override")
-    assert calls == [(expected, 3000, ["a", "b"], "localhost", ask.password, None, None, Http.AUTO)]
+    assert calls == [(expected, 3000, ["a", "b"], "localhost", ask.password, None, None, Http.AUTO, None)]
 
 
 def test_token_command_mints_a_hashed_token(capsys: pytest.CaptureFixture[str]) -> None:

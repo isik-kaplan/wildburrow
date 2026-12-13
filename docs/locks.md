@@ -124,6 +124,9 @@ from its variable with `CLIENT_` added, as in `WILDBURROW_CLIENT_LOCK_PATH`.
 | `--lock-page-file FILE` | `WILDBURROW_LOCK_PAGE_FILE` | built in | Login page |
 | `--lock-link-page-file FILE` | `WILDBURROW_LOCK_LINK_PAGE_FILE` | built in | Page a link opens with |
 | `--lock-message-page-file FILE` | `WILDBURROW_LOCK_MESSAGE_PAGE_FILE` | built in | Page for the lock's messages |
+
+The first four defaults come from the server's `WILDBURROW_NAME` unless set themselves: a server named `acme` gives
+`/_acme/login`, `acme`, `X-Acme-Auth` and `X-Acme-User`.
 | | `WILDBURROW_LOCK_ATTEMPTS` | `10` | Failed logins a minute on one tunnel before it waits |
 | | `WILDBURROW_LOCK_CODE_EXPIRES` | `10m` | How long a hand-off code is kept unused |
 

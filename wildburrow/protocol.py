@@ -1,10 +1,15 @@
 import asyncio
 import json
+import re
 from typing import Any
 
 from websockets.asyncio.connection import Connection
 from websockets.exceptions import ConnectionClosed
 
+# What the server calls itself where apps and visitors see it, unless its operator names it otherwise.
+NAME = "wildburrow"
+# A name fit for a path, a cookie and a header's: letters, digits and dashes.
+NAME_PATTERN = re.compile(r"[A-Za-z0-9]+(-[A-Za-z0-9]+)*")
 CONNECT_PATH = "/_wildburrow/connect"
 DATA_PATH = "/_wildburrow/data/"
 INFO_PATH = "/_wildburrow/info"

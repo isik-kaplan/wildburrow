@@ -32,10 +32,12 @@ MAX_PAGE_BYTES = 65536
 class LockSettings:
     """How a locked tunnel looks to visitors, defaulted by the server and changed per tunnel by the client."""
 
-    path: str = "/_wildburrow/login"
-    cookie: str = "wildburrow"
-    header: str = "X-Wildburrow-Auth"
-    user_header: str = "X-Wildburrow-User"
+    path: str = dataclasses.field(default="/_wildburrow/login", metadata={SHOWN: f"/_NAME/login, from {PREFIX}NAME"})
+    cookie: str = dataclasses.field(default="wildburrow", metadata={SHOWN: f"{PREFIX}NAME"})
+    header: str = dataclasses.field(default="X-Wildburrow-Auth", metadata={SHOWN: f"X-NAME-Auth, from {PREFIX}NAME"})
+    user_header: str = dataclasses.field(
+        default="X-Wildburrow-User", metadata={SHOWN: f"X-NAME-User, from {PREFIX}NAME"}
+    )
     expires: str = dataclasses.field(default="", metadata={SHOWN: "when the browser closes"})
     confirm_links: bool = True
     page: str = dataclasses.field(default="", metadata={SHOWN: "built in"})
@@ -53,6 +55,12 @@ class ServerLockSettings(LockSettings):
 
     attempts: int = 10
     code_expires: str = "10m"
+
+
+def lock_names(name: str) -> dict[str, str]:
+    """The names a lock on a server called `name` defaults to."""
+    title = "-".join(part.capitalize() for part in name.split("-"))
+    return {"path": f"/_{name}/login", "cookie": name, "header": f"X-{title}-Auth", "user_header": f"X-{title}-User"}
 
 
 DEFAULTS = LockSettings()

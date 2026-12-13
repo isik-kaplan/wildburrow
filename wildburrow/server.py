@@ -10,7 +10,7 @@ from datetime import timedelta
 from importlib.metadata import version
 from typing import Any, Self
 
-from wildburrow import config, durations, plugins
+from wildburrow import config, durations, plugins, protocol
 from wildburrow.auth.base import Authenticator
 from wildburrow.certs.acme import ACMEIssuer
 from wildburrow.certs.manager import CertManager, server_context
@@ -24,7 +24,7 @@ from wildburrow.core.users import Users
 from wildburrow.dns.recorded import RecordedDNS
 from wildburrow.edge import proxy
 from wildburrow.edge.http import Edge, Mode
-from wildburrow.locks import FIELDS, LOCK_PREFIX, LockSettings, ServerLockSettings, problems
+from wildburrow.locks import FIELDS, LOCK_PREFIX, LockSettings, ServerLockSettings, lock_names, problems
 from wildburrow.stopping import Stopping
 from wildburrow.store.database import DATABASE_PREFIX, Database, DatabaseError, DatabaseSettings, storage
 from wildburrow.store.record import Handler, Recorder
@@ -55,6 +55,10 @@ class Server:
         for name, why in GONE.items():
             if name in env or f"{name}{config.FILE_SUFFIX}" in env:
                 raise config.ConfigError(f"{name}: {why}")
+        if not protocol.NAME_PATTERN.fullmatch(settings.name):
+            raise config.ConfigError(
+                f"{config.PREFIX}NAME: {settings.name!r} isn't letters, digits and dashes between them"
+            )
         if not settings.auth or not settings.transports:
             raise config.ConfigError(f"{config.PREFIX}AUTH and {config.PREFIX}TRANSPORTS need at least one plugin each")
         try:
@@ -73,7 +77,8 @@ class Server:
             data_dir=settings.data_dir,
             authenticator=authenticator,
             policy=policy(settings, authenticator, users),
-            locking=locking(env),
+            name=settings.name,
+            locking=locking(env, settings.name),
             indexing=indexing.parse(f"{config.PREFIX}INDEX", settings.index),
             record=record,
             users=users,
@@ -201,9 +206,13 @@ def policy(settings: config.ServerSettings, authenticator: Authenticator, users:
     return Policy(admins, see, kick)
 
 
-def locking(env: Mapping[str, str]) -> Locking:
-    """What every lock starts from, as the operator set it."""
+def locking(env: Mapping[str, str], name: str = protocol.NAME) -> Locking:
+    """What every lock starts from, as the operator set it: its names from the server's, unless set themselves."""
+    given = config.given(ServerLockSettings, env, LOCK_PREFIX)
     loaded = config.load(ServerLockSettings, env, LOCK_PREFIX)
+    loaded = dataclasses.replace(
+        loaded, **{field: value for field, value in lock_names(name).items() if field not in given}
+    )
     found = problems(loaded, lambda name: f"{LOCK_PREFIX}{name.upper()}")
     if (code_seconds := durations.seconds(loaded.code_expires)) is None:
         found.append(

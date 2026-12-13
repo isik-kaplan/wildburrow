@@ -184,6 +184,11 @@ class Tunnel(
             reason="a yes or no question can't leave it to the server, which decides unless --index or --no-index says"
         ),
     )  # fmt: skip
+    http_check_path = Setting(
+        str, "path the HTTP/2 check asks the app for", default=UNSET,
+        shown="/NAME-http2-check, NAME being the server's", metavar="PATH",
+        question=NoQuestion(reason="the server's name gives one that says whose it is"),
+    )  # fmt: skip
     http = Setting(
         str, "the HTTP to speak to the app: auto checks for HTTP/2 once it listens; 1 and 2 don't check",
         default="auto", choices=list(HTTP_CHOICES),

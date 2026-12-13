@@ -16,7 +16,7 @@ from websockets.frames import CloseCode
 
 from wildburrow import protocol
 from wildburrow.client.config import ClientConfig
-from wildburrow.client.http2 import RECHECK, Http, listening, says
+from wildburrow.client.http2 import RECHECK, Http, agent, check_path, listening, says
 from wildburrow.client.locking import LockRequest
 from wildburrow.client.retry import Backoff
 from wildburrow.stopping import Stopping, closing
@@ -342,9 +342,12 @@ class Client:
         stopping: Stopping | None = None,
         http: Http = Http.AUTO,
         recheck: float = RECHECK,
+        check_path: str | None = None,
     ) -> None:
         self._stopping = stopping
         self._http = http
+        # The path the check asks the app for; None for the one the server's name gives.
+        self._check_path = check_path
         self._recheck = recheck
         # What the check found, once it has: kept for every session after.
         self._speaks: bool | None = None
@@ -422,7 +425,7 @@ class Client:
         if self._http is Http.HTTP2:
             await control.send(protocol.encode(protocol.APP, **{protocol.HTTP2: True}))
         elif self._http is Http.AUTO and protocol.HTTP2 in welcome.get("features", ()):
-            checking = asyncio.create_task(self._check(control))
+            checking = asyncio.create_task(self._check(control, welcome.get("name")))
         try:
             return await self._messages(control)
         finally:
@@ -431,12 +434,17 @@ class Client:
                 # Gathered, so a cancel of this session itself still ends it.
                 await asyncio.gather(checking, return_exceptions=True)
 
-    async def _check(self, control: ClientConnection) -> None:
-        """Finds whether the app speaks HTTP/2, once it listens, and tells the server when it does."""
+    async def _check(self, control: ClientConnection, called: object) -> None:
+        """Finds whether the app speaks HTTP/2, once it listens, and tells the server when it does.
+
+        The check goes by the name the server goes by, as its welcome says; an older one says none, and is wildburrow.
+        """
         if self._speaks is None:
-            found = await listening(self._local_host, self._port, self._recheck)
+            name = called if isinstance(called, str) and protocol.NAME_PATTERN.fullmatch(called) else protocol.NAME
+            path = self._check_path or check_path(name)
+            found = await listening(self._local_host, self._port, self._recheck, path, agent(name))
             self._speaks = found
-            self._out(says(found, self._local_host, self._port))
+            self._out(says(found, self._local_host, self._port, path))
         if self._speaks:
             # A session that ends first gathers the failure.
             await control.send(protocol.encode(protocol.APP, **{protocol.HTTP2: True}))
@@ -491,10 +499,14 @@ def run(
     lock: LockRequest | None = None,
     index: bool | None = None,
     http: Http = Http.AUTO,
+    check_path: str | None = None,
 ) -> int:
     out = lambda line: print(line, file=sys.stderr)  # noqa: E731
     stopping = Stopping(lambda sig, again: out(closing(sig, again)))
-    client = Client(config, port, names, local_host, ask, out=out, lock=lock, index=index, stopping=stopping, http=http)
+    client = Client(
+        config, port, names, local_host, ask, out=out, lock=lock, index=index, stopping=stopping, http=http,
+        check_path=check_path,
+    )  # fmt: skip
     try:
         return asyncio.run(client.run())
     except KeyboardInterrupt:

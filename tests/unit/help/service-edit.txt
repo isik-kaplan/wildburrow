@@ -7,6 +7,7 @@ Options:
 
 Server:
   --domain DOMAIN                 required
+  --name NAME                     default: wildburrow
   --transports TRANSPORTS         default: ssh
   --auth AUTH                     default: key
   --suggested-transport SUGGESTED_TRANSPORT
@@ -49,10 +50,10 @@ Server:
                                   0/16,fc00::/7
 
 Locks:
-  --lock-path PATH                default: /_wildburrow/login
-  --lock-cookie COOKIE            default: wildburrow
-  --lock-header HEADER            default: X-Wildburrow-Auth
-  --lock-user-header USER_HEADER  default: X-Wildburrow-User
+  --lock-path PATH                default: /_NAME/login, from WILDBURROW_NAME
+  --lock-cookie COOKIE            default: WILDBURROW_NAME
+  --lock-header HEADER            default: X-NAME-Auth, from WILDBURROW_NAME
+  --lock-user-header USER_HEADER  default: X-NAME-User, from WILDBURROW_NAME
   --lock-expires EXPIRES          default: when the browser closes
   --lock-confirm-links / --no-lock-confirm-links
                                   default: on

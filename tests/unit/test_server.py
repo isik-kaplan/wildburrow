@@ -68,6 +68,9 @@ def test_an_admin_rule_naming_a_key_by_its_comment_stops_the_server(tmp_path: Pa
         ({"TRANSPORTS": ""}, "need at least one plugin each"),
         ({"PROXY_TRUSTED": "10.0.0.0/8,not-a-network"}, "PROXY_TRUSTED: 'not-a-network'"),
         ({"INDEX": "maybe"}, "^WILDBURROW_INDEX: expected one of never, opt-in, opt-out, got 'maybe'$"),
+        ({"NAME": "acme tunnel"}, "^WILDBURROW_NAME: 'acme tunnel' isn't letters, digits and dashes between them$"),
+        ({"NAME": "-acme"}, "^WILDBURROW_NAME: '-acme' isn't letters, digits and dashes between them$"),
+        ({"NAME": "acme-"}, "^WILDBURROW_NAME: 'acme-' isn't letters, digits and dashes between them$"),
         (
             {"AUTH_PASSWORD_HASH": "$argon2id$x"},
             "^WILDBURROW_AUTH_PASSWORD_HASH: gone in 0.6.0, since one password let anyone log in under any name; give "
@@ -81,6 +84,13 @@ def test_invalid_server_settings(tmp_path: Path, overrides: dict[str, str], mess
     values = env(tmp_path, **overrides)
     with pytest.raises(config.ConfigError, match=message):
         Server(config.load(config.ServerSettings, values, config.PREFIX), values)
+
+
+def test_a_named_server_names_its_locks_and_tells_clients(tmp_path: Path) -> None:
+    values = env(tmp_path, NAME="acme", LOCK_COOKIE="sid")
+    server = Server(config.load(config.ServerSettings, values, config.PREFIX), values)
+    assert server.ctx.name == "acme"
+    assert (server.ctx.locking.settings.path, server.ctx.locking.settings.cookie) == ("/_acme/login", "sid")
 
 
 @dataclasses.dataclass
