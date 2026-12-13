@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-13
+
 ### Added
 
 - **HTTP/2 to apps that speak it.** The websocket client checks once whether your app speaks HTTP/2 without TLS, and
