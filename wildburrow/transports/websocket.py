@@ -24,8 +24,11 @@ from wildburrow.core.types import (
     PasswordCredential,
     Peer,
     SignedChallengeCredential,
+    StreamReader,
+    StreamWriter,
     TokenCredential,
 )
+from wildburrow.mux import Mux
 
 log = logging.getLogger(__name__)
 # Each command a session may send, and the type of the answer it gets.
@@ -108,18 +111,24 @@ class _Outbox:
 
 
 class WebSocketTunnel:
-    def __init__(self, transport: WebSocketTransport, outbox: _Outbox, session: Session) -> None:
+    def __init__(self, transport: WebSocketTransport, outbox: _Outbox, session: Session, mux: Mux) -> None:
         self.identity = session.identity
         self.session: Session | None = session
         self.lock: Lock | None = None
         self.index: bool | None = None
         # Whether its client found its app speaks HTTP/2, which the edge then speaks to it.
         self.http2 = False
+        # Whether its client asked for its streams over the control connection, which an older one doesn't.
+        self.multiplexed = False
         self.records: list[int] = []
         self._transport = transport
         self._outbox = outbox
+        self._mux = mux
 
-    async def open_stream(self, peer: Peer) -> tuple[protocol.WebSocketStream, protocol.WebSocketStream]:
+    async def open_stream(self, peer: Peer) -> tuple[StreamReader, StreamWriter]:
+        if self.multiplexed:
+            stream = await self._mux.open(self._transport.settings.open_timeout)
+            return stream, stream
         stream_id = secrets.token_urlsafe(STREAM_ID_BYTES)
         waiter: asyncio.Future[ServerConnection] = asyncio.get_running_loop().create_future()
         self._transport.pending[stream_id] = waiter
@@ -210,10 +219,14 @@ class WebSocketTransport:
         session = self._ctx.open_session(
             identity, "websocket", peer, lambda reason: self._end(connection, reason), client
         )
-        tunnel = WebSocketTunnel(self, outbox, session)
+        mux = Mux(connection.send)
+        tunnel = WebSocketTunnel(self, outbox, session, mux)
         bound: list[Name] = []
         try:
             async for raw in connection:
+                if isinstance(raw, bytes) and tunnel.multiplexed:
+                    mux.feed(raw)
+                    continue
                 message = protocol.decode(raw)
                 if message["type"] == "bind":
                     await self._bind(outbox, tunnel, message, bound)
@@ -234,6 +247,7 @@ class WebSocketTransport:
             await outbox.flush_and_stop()
             await connection.close(protocol.CLOSE_PROTOCOL_ERROR, close_reason(exc))
         finally:
+            mux.end("the client went away")
             self._ctx.close_session(session)
             self._ctx.release(tunnel, bound)
             self._ctx.unlock(tunnel)
@@ -283,6 +297,8 @@ class WebSocketTransport:
     async def _bind(self, outbox: _Outbox, tunnel: WebSocketTunnel, message: dict[str, Any], bound: list[Name]) -> None:
         raws = _names(message)
         minted = None
+        if protocol.MUX in message:
+            tunnel.multiplexed = bool(message[protocol.MUX])
         if protocol.INDEX in message:
             tunnel.index = bool(message[protocol.INDEX])
             if tunnel.index and self._ctx.indexing is Indexing.NEVER:

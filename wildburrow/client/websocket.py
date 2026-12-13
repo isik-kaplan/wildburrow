@@ -19,6 +19,7 @@ from wildburrow.client.config import ClientConfig
 from wildburrow.client.http2 import RECHECK, Http, agent, check_path, listening, says
 from wildburrow.client.locking import LockRequest
 from wildburrow.client.retry import Backoff
+from wildburrow.mux import Mux, Stream
 from wildburrow.stopping import Stopping, closing
 from wildburrow.streams import relay
 
@@ -420,6 +421,10 @@ class Client:
         asked = {} if self._lock is None else {protocol.LOCK: self._lock.spec()}
         if self._index is not None:
             asked[protocol.INDEX] = self._index
+        mux = None
+        if protocol.MUX in welcome.get("features", ()):
+            asked[protocol.MUX] = True
+            mux = Mux(control.send, lambda stream: self._spawn(self._carry(mux, stream)))
         await control.send(protocol.encode("bind", names=self._names, **asked))
         checking = None
         if self._http is Http.HTTP2:
@@ -427,8 +432,11 @@ class Client:
         elif self._http is Http.AUTO and protocol.HTTP2 in welcome.get("features", ()):
             checking = asyncio.create_task(self._check(control, welcome.get("name")))
         try:
-            return await self._messages(control)
+            return await self._messages(control, mux)
         finally:
+            if mux is not None:
+                # Its streams only stop, and nothing shows why.
+                mux.end("the connection to the server closed")  # pragma: no mutate
             if checking is not None:
                 checking.cancel()
                 # Gathered, so a cancel of this session itself still ends it.
@@ -449,8 +457,11 @@ class Client:
             # A session that ends first gathers the failure.
             await control.send(protocol.encode(protocol.APP, **{protocol.HTTP2: True}))
 
-    async def _messages(self, control: ClientConnection) -> int | None:
+    async def _messages(self, control: ClientConnection, mux: Mux | None) -> int | None:
         async for raw in control:
+            if isinstance(raw, bytes) and mux is not None:
+                mux.feed(raw)
+                continue
             message = protocol.decode(raw)
             match message["type"]:
                 case "status":
@@ -468,10 +479,23 @@ class Client:
                     assert self._lock is not None  # noqa: S101
                     self._lock.state = message["state"]
                 case "open":
-                    task = asyncio.create_task(self._stream(control, str(message["id"])))
-                    self._streams.add(task)
-                    task.add_done_callback(self._streams.discard)
+                    self._spawn(self._stream(control, str(message["id"])))
         return None
+
+    def _spawn(self, stream: Awaitable[None]) -> None:
+        task = asyncio.ensure_future(stream)
+        self._streams.add(task)
+        task.add_done_callback(self._streams.discard)
+
+    async def _carry(self, mux: Mux, stream: Stream) -> None:
+        """Connects a stream the server opened over the control connection to the app."""
+        try:
+            local = await asyncio.open_connection(self._local_host, self._port)
+        except OSError:
+            await mux.refuse(stream)
+            return
+        await mux.accept(stream)
+        await relay(local, (stream, stream))
 
     async def _stream(self, control: ClientConnection, stream_id: str) -> None:
         try:
@@ -485,6 +509,9 @@ class Client:
         except OSError, InvalidHandshake:
             local[1].close()
             return
+        except asyncio.CancelledError:
+            local[1].close()
+            raise
         stream = protocol.WebSocketStream(data)
         await relay(local, (stream, stream))
         await data.close()

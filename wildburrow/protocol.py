@@ -32,8 +32,11 @@ TOKENS = "tokens"
 # Speaking HTTP/2 to an app its client says speaks it, told in an "app" message.
 HTTP2 = "http2"
 APP = "app"
+# Carrying every stream over the control connection, which a client asks for in its bind.
+MUX = "mux"
 SINCE = {
     SESSIONS: "0.3.0", LOCK: "0.4.0", INDEX: "0.5.0", DENY: "0.5.0", USERS: "0.6.0", TOKENS: "0.8.0", HTTP2: "0.10.0",
+    MUX: "0.11.0",
 }  # fmt: skip
 # Sent instead of a hello, by someone setting up the login an invite is for; answered, then closed.
 JOIN = "join"

@@ -30,7 +30,7 @@ from tests.conftest import (
 )
 from tests.h2app import Answer, H2App
 from tests.h2app import listening as h2_listening
-from wildburrow import cli, protocol, tokens
+from wildburrow import cli, mux, protocol, tokens
 from wildburrow.client import websocket
 from wildburrow.client.config import ClientConfig, config_path, read_config
 from wildburrow.client.websocket import Client, sign
@@ -217,7 +217,8 @@ async def test_the_client_goes_through_the_proxy_from_the_environment(
     assert await get(running.http_port, f"app.{DOMAIN}", "/p") == (200, b"GET /p HTTP/1.1")
     await stop(task)
     server.close()
-    assert proxy.targets == [f"{DOMAIN}:80", f"{DOMAIN}:80"]
+    # The request's stream went over the control connection, not a connection of its own.
+    assert proxy.targets == [f"{DOMAIN}:80"]
 
 
 async def test_unreachable_local_port_is_bad_gateway(
@@ -880,3 +881,126 @@ async def test_search_engines_are_kept_away_as_the_server_and_client_say(
     assert (b"\r\nX-Robots-Tag: noindex, nofollow\r\n" in reply) is tagged
     assert ("this server keeps every tunnel out of search engines, so it stays unindexed" in out.lines) is said
     await stop(task)
+
+
+ANSWER = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+
+
+async def logged_in(ws: object, **bind: object) -> dict:
+    await ws.send(protocol.encode("hello", method="token", token=TOKEN))
+    welcome = protocol.decode(await ws.recv())
+    await ws.send(protocol.encode("bind", names=["raw"], **bind))
+    assert protocol.decode(await ws.recv())["type"] == "bound"
+    return welcome
+
+
+async def test_an_older_client_gets_a_websocket_for_each_stream(start_server: StartServer, ws_env) -> None:
+    running = await start_server(**ws_env)
+    async with await raw_control(running) as ws:
+        await logged_in(ws)
+        visiting = asyncio.create_task(get(running.http_port, f"raw.{DOMAIN}", "/old"))
+        opened = protocol.decode(await ws.recv())
+        assert opened["type"] == "open"
+        async with local(running)(f"ws://{DOMAIN}{protocol.DATA_PATH}{opened['id']}", proxy=None) as data:
+            assert (await data.recv()).startswith(b"GET /old HTTP/1.1\r\n")
+            await data.send(ANSWER)
+            await data.send(protocol.EOF_MARKER)
+            assert await visiting == (200, b"ok")
+
+
+async def test_a_client_that_asks_gets_every_stream_over_its_control_connection(
+    start_server: StartServer, ws_env
+) -> None:
+    running = await start_server(**ws_env)
+    async with await raw_control(running) as ws:
+        assert protocol.MUX in (await logged_in(ws, mux=True))["features"]
+        visiting = asyncio.create_task(get(running.http_port, f"raw.{DOMAIN}", "/new"))
+        assert await ws.recv() == mux.frame(mux.OPEN, 1)
+        await ws.send(mux.frame(mux.OPENED, 1))
+        request = await ws.recv()
+        assert request[: mux.HEADER.size] == mux.HEADER.pack(mux.DATA, 1)
+        assert request[mux.HEADER.size :].startswith(b"GET /new HTTP/1.1\r\n")
+        await ws.send(mux.frame(mux.DATA, 1, ANSWER))
+        await ws.send(mux.frame(mux.EOF, 1))
+        assert await visiting == (200, b"ok")
+        assert running.server.transports[1].pending == {}
+
+
+async def test_an_open_the_client_leaves_unanswered_is_bad_gateway(
+    start_server: StartServer, ws_env, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    running = await start_server(**ws_env, WILDBURROW_WEBSOCKET_OPEN_TIMEOUT="1")
+    async with await raw_control(running) as ws:
+        await logged_in(ws, mux=True)
+        assert (await get(running.http_port, f"raw.{DOMAIN}"))[0] == 502
+        assert await ws.recv() == mux.frame(mux.OPEN, 1)
+        assert await ws.recv() == mux.frame(mux.CLOSE, 1)
+    message = f"could not reach the client for raw.{DOMAIN}: the client did not open a stream in time"
+    assert ("wildburrow.edge.http", logging.INFO, message) in caplog.record_tuples
+
+
+@pytest.mark.parametrize(
+    ("bind", "frame", "reason"),
+    [
+        ({"mux": True}, mux.frame(9, 1), "unknown frame kind 9"),
+        ({"mux": True}, b"\x03", "a frame too short for its header"),
+        ({}, mux.frame(mux.DATA, 1, b"x"), None),
+        ({"mux": False}, mux.frame(mux.DATA, 1, b"x"), None),
+    ],
+)
+async def test_frames_break_the_session_unless_asked_for_and_in_place(
+    start_server: StartServer, ws_env, bind: dict, frame: bytes, reason: str | None
+) -> None:
+    running = await start_server(**ws_env)
+    async with await raw_control(running) as ws:
+        await logged_in(ws, **bind)
+        await ws.send(frame)
+        await asyncio.wait_for(ws.wait_closed(), TIMEOUT)
+        assert ws.close_code == 4400
+        if reason is not None:
+            assert ws.close_reason == reason
+    await asyncio.sleep(0.1)
+    assert running.server.ctx.registry.names() == []
+
+
+async def test_a_stopped_client_closes_the_streams_it_carried(
+    start_server: StartServer, credentials: Credentials, ws_env
+) -> None:
+    reached = asyncio.Event()
+    ended = asyncio.Event()
+
+    async def app(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        head = await reader.readuntil(b"\r\n\r\n")
+        if head.startswith(b"GET /hang "):
+            reached.set()
+            assert await reader.read() == b""
+            ended.set()
+        writer.close()
+
+    running = await start_server(**ws_env)
+    listener = await asyncio.start_server(app, "127.0.0.1", 0)
+    async with listener:
+        port = listener.sockets[0].getsockname()[1]
+        task, out = start_client(running, client_config(credentials, "token"), port, ["app"], http=websocket.Http.HTTP1)
+        await out.wait_for("ready:")
+        visiting = asyncio.create_task(get(running.http_port, f"app.{DOMAIN}", "/hang"))
+        await asyncio.wait_for(reached.wait(), TIMEOUT)
+        await stop(task)
+        await asyncio.wait_for(ended.wait(), TIMEOUT)
+        # The app went away mid-request, as it would have if it had stopped itself.
+        assert await visiting == (0, b"")
+
+
+async def test_a_client_that_leaves_while_a_stream_opens_is_bad_gateway(
+    start_server: StartServer, ws_env, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    running = await start_server(**ws_env)
+    async with await raw_control(running) as ws:
+        await logged_in(ws, mux=True)
+        visiting = asyncio.create_task(get(running.http_port, f"raw.{DOMAIN}"))
+        assert await ws.recv() == mux.frame(mux.OPEN, 1)
+    assert (await visiting)[0] == 502
+    message = f"could not reach the client for raw.{DOMAIN}: the client went away"
+    assert ("wildburrow.edge.http", logging.INFO, message) in caplog.record_tuples

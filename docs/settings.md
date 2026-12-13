@@ -75,7 +75,7 @@ with the default, `/_wildburrow/login`, `wildburrow`, `X-Wildburrow-Auth` and `X
 | `WILDBURROW_SSH_LOGIN_TIMEOUT` | `30` | Seconds to finish an SSH login |
 | `WILDBURROW_SSH_KEEPALIVE_INTERVAL` | `30` | Seconds between SSH keepalives |
 | `WILDBURROW_WEBSOCKET_LOGIN_TIMEOUT` | `30` | Seconds to finish a websocket login |
-| `WILDBURROW_WEBSOCKET_OPEN_TIMEOUT` | `10` | Seconds a client has to open a visitor stream |
+| `WILDBURROW_WEBSOCKET_OPEN_TIMEOUT` | `10` | Seconds a client has to connect a visitor's request to its app |
 | `WILDBURROW_WEBSOCKET_MAX_MESSAGE_BYTES` | `1048576` | Largest websocket message |
 
 ## Auth

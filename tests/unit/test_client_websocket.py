@@ -14,7 +14,7 @@ from websockets.frames import Close
 
 from tests.conftest import free_port
 from tests.h2app import H2App, listening
-from wildburrow import protocol
+from wildburrow import mux, protocol
 from wildburrow.client import websocket
 from wildburrow.client.config import ClientConfig
 from wildburrow.client.http2 import Http
@@ -92,8 +92,8 @@ class FakeControl:
     async def __aexit__(self, *exc: object) -> None:
         pass
 
-    async def send(self, message: str) -> None:
-        self.sent.append(protocol.decode(message))
+    async def send(self, message: str | bytes) -> None:
+        self.sent.append(message if isinstance(message, bytes) else protocol.decode(message))
 
     async def recv(self) -> str:
         return self.incoming.pop(0)
@@ -1225,3 +1225,80 @@ async def test_the_check_goes_by_the_servers_name_unless_given_a_path(
         f"127.0.0.1:9 speaks HTTP/1.1 (checked with a request for {path}, which --http 1 skips; "
         "--http 2 if it speaks HTTP/2 but turns down upgrades)"
     )
+
+
+async def test_streams_still_opening_when_the_client_ends_are_cancelled() -> None:
+    connecting = asyncio.Event()
+    cancelled: list[bool] = []
+
+    async def local(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.read()
+        writer.close()
+
+    def connector(url: str, **kwargs: object) -> object:
+        if url.endswith(protocol.CONNECT_PATH):
+            return control
+
+        async def never() -> None:
+            connecting.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+
+        return never()
+
+    server = await asyncio.start_server(local, "127.0.0.1", 0)
+    hold = asyncio.Event()
+    control = FakeControl([welcome(), protocol.encode("open", id="s1")], hold)
+    async with server:
+        config = ClientConfig("s", auth="token", token="t", url="http://s", reconnect=False)
+        port = server.sockets[0].getsockname()[1]
+        tunnel = Client(config, port, ["app"], "127.0.0.1", out=[].append, connector=connector)
+        session = asyncio.create_task(tunnel.run())
+        await asyncio.wait_for(connecting.wait(), 5)
+        hold.set()
+        assert await session == 1
+        await asyncio.sleep(0)
+    assert cancelled == [True]
+
+
+async def test_a_stream_the_server_opens_over_the_control_connection_reaches_the_local_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def echo(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.write(b"pong:" + await reader.read(4))
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(echo, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    opened: list[tuple[str, int]] = []
+    open_connection = asyncio.open_connection
+
+    async def local(host: str, port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        opened.append((host, port))
+        return await open_connection("127.0.0.1", port)
+
+    monkeypatch.setattr(websocket.asyncio, "open_connection", local)
+    hold = asyncio.Event()
+    frames = [mux.frame(mux.OPEN, 7), mux.frame(mux.DATA, 7, b"ping"), mux.frame(mux.EOF, 7)]
+    control = FakeControl([welcomed_with(protocol.MUX), *frames], hold)
+    config = ClientConfig("s", auth="token", token="t", url="http://s", reconnect=False)
+    connector = fake_connector(control)
+    tunnel = Client(config, port, ["app"], "local.test", out=[].append, connector=connector, http=Http.HTTP1)
+    session = asyncio.create_task(tunnel.run())
+    async with server, asyncio.timeout(5):
+        while mux.frame(mux.CLOSE, 7) not in control.sent:
+            await asyncio.sleep(0.01)
+    hold.set()
+    assert await session == 1
+    assert opened == [("local.test", port)]
+    assert control.sent[1] == {"type": "bind", "names": ["app"], "mux": True}
+    assert control.sent[2:] == [
+        mux.frame(mux.OPENED, 7),
+        mux.frame(mux.DATA, 7, b"pong:ping"),
+        mux.frame(mux.EOF, 7),
+        mux.frame(mux.CLOSE, 7),
+    ]

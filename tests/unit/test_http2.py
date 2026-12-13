@@ -1253,14 +1253,20 @@ async def test_an_http2_tunnel_is_spoken_to_in_http1_without_apps() -> None:
 class GoneTunnel:
     http2 = True
 
+    def __init__(self) -> None:
+        self.peers: list[Peer] = []
+
     async def open_stream(self, peer: Peer) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        self.peers.append(peer)
         raise TunnelUnavailable("gone")
 
 
 async def test_an_http2_tunnel_that_cant_be_reached_is_a_bad_gateway(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, "wildburrow.edge.http2")
-    async with serving(to(GoneTunnel()), apps=Apps()) as s:  # type: ignore[arg-type]
+    tunnel = GoneTunnel()
+    async with serving(to(tunnel), apps=Apps()) as s:  # type: ignore[arg-type]
         assert (await s.visitor.get()).status == 502
+    assert tunnel.peers == [PEER]
     assert caplog.messages == ["could not reach the client for a.example.com: gone"]
     assert s.watch.answers == [("/", None, 502)]
 

@@ -7,6 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Requests over websocket share the client's connection.** Every visitor's request goes inside the websocket the
+  client already keeps open, as it does over ssh, instead of opening a websocket of its own: one round trip before it
+  reaches your app instead of a new TLS connection's three or more, and one connection through an HTTPS proxy. Each
+  request gets its own share of the connection, so a visitor reading slowly holds up nobody else. Clients before
+  0.11.0, and a client meeting an older server, keep a websocket for each request.
+
+### Fixed
+
+- A client stopped while a request's websocket was still connecting closes its connection to your app.
+
 ## [0.10.0] - 2026-12-13
 
 ### Added

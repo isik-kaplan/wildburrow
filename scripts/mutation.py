@@ -43,7 +43,7 @@ SHARDS = {
     "commands": ("wildburrow.cli.",),
     "service": ("wildburrow.service.", "wildburrow.envfile."),
     "client": ("wildburrow.client.", "wildburrow.stopping."),
-    "transports": ("wildburrow.transports.",),
+    "transports": ("wildburrow.transports.", "wildburrow.mux."),
     "edge": (
         "wildburrow.edge.", "wildburrow.server.", "wildburrow.core.", "wildburrow.protocol.", "wildburrow.streams.",
         "wildburrow.plugins.", "wildburrow.config.", "wildburrow.locks.", "wildburrow.durations.",
