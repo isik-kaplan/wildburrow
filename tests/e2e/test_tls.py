@@ -4,6 +4,7 @@ import json
 import ssl
 import struct
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx
 import pytest
@@ -11,6 +12,7 @@ from cryptography import x509
 
 from tests import acme_env
 from tests.conftest import DOMAIN, TIMEOUT, Backend, Connect, Running, StartServer, free_port, get, http
+from wildburrow.certs.acme import ACMEIssuer
 from wildburrow.edge import proxy
 from wildburrow.streams import CHUNK, relay
 
@@ -280,3 +282,15 @@ async def test_the_redirect_edge_can_take_proxy_protocol_too(
         b"HTTP/1.1 308 "
     )
     assert await http(running.http_port, request) == b""
+
+
+def test_an_account_registered_whose_answer_was_lost_is_found_again(pebble: acme_env.Pebble, tmp_path: Path) -> None:
+    issuer = ACMEIssuer(pebble.directory, "", tmp_path, None, 0, 30)  # type: ignore[arg-type]
+    issuer._connect()
+    saved = next(tmp_path.glob("*/account.json"))
+    uri = json.loads(saved.read_text())["uri"]
+    # Registered at the CA, with nothing kept here to say so.
+    saved.unlink()
+    again, _ = issuer._connect()
+    assert again.net.account.uri == uri
+    assert json.loads(saved.read_text())["uri"] == uri

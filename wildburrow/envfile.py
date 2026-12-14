@@ -1,4 +1,7 @@
-"""`KEY="value"` lines, in the subset of systemd's EnvironmentFile syntax that it and `serve --env-file` both read."""
+"""`KEY="value"` lines, in the subset of systemd's EnvironmentFile syntax that it and `serve --env-file` both read.
+
+A quoted value runs to its closing quote, over as many lines as it spans: systemd 249 and later read it that way.
+"""
 
 import os
 from collections.abc import Mapping
@@ -12,14 +15,7 @@ class EnvFileError(Exception):
     pass
 
 
-def fits(value: str) -> bool:
-    # Anything str.splitlines splits on would end the line when read back, not just a newline.
-    return len(f"[{value}]".splitlines()) == 1
-
-
 def quote(value: str) -> str:
-    if not fits(value):
-        raise ValueError("an environment file value can't span lines")
     return '"' + "".join("\\" + char if char in ESCAPED else char for char in value) + '"'
 
 
@@ -34,15 +30,29 @@ def _unquote(raw: str) -> str:
     return "".join(chars)
 
 
+def _closed(raw: str) -> bool:
+    """Whether a quoted value ends here: with a quote no backslash escapes."""
+    inside = raw[1:-1]
+    escapes = inside[len(inside.rstrip("\\")) :]
+    return len(raw) > 1 and raw.endswith('"') and len(escapes) % 2 == 0
+
+
 def parse(text: str) -> dict[str, str]:
     values = {}
-    for number, line in enumerate(text.splitlines(), 1):
-        if not (line := line.strip()) or line.startswith("#"):
+    # A line ends at a newline alone, as systemd's do inside quotes; what's around a key or a quoted value is trimmed.
+    lines = enumerate(text.split("\n"), 1)
+    for number, line in lines:
+        if not (bare := line.strip()) or bare.startswith("#"):
             continue
         key, sep, raw = line.partition("=")
         if not sep or not key.strip():
             raise EnvFileError(f"line {number}: expected KEY=VALUE")
-        values[key.strip()] = _unquote(raw.strip())
+        raw = raw.lstrip()
+        while raw.startswith('"') and not _closed(raw.rstrip()):
+            if (following := next(lines, None)) is None:
+                raise EnvFileError(f"line {number}: a quote that never ends")
+            raw += "\n" + following[1]
+        values[key.strip()] = _unquote(raw.rstrip())
     return values
 
 

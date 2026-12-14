@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import logging
 import secrets
+import weakref
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any, ClassVar
@@ -87,7 +88,7 @@ def close_reason(exc: Exception) -> str:
 
 
 class _Root:
-    def __init__(self, address: tuple[str, int], peers: dict[int, Peer]) -> None:
+    def __init__(self, address: tuple[str, int], peers: dict[tuple[str, int], Peer]) -> None:
         self._address = address
         self._peers = peers
 
@@ -96,7 +97,9 @@ class _Root:
             reader, writer = await asyncio.open_connection(*self._address)
         except OSError as exc:
             raise TunnelUnavailable(str(exc)) from exc
-        self._peers[writer.get_extra_info("sockname")[1]] = peer
+        # By the whole address, not the port alone, which a connection from elsewhere could share. An IPv4 address is
+        # a pair already, so taking three is the same there.
+        self._peers[writer.get_extra_info("sockname")[:2]] = peer  # pragma: no mutate
         return reader, writer
 
 
@@ -163,7 +166,10 @@ class WebSocketTransport:
     def __init__(self, settings: WebSocketSettings) -> None:
         self.settings = settings
         self.pending: dict[str, asyncio.Future[ServerConnection]] = {}
-        self._peers: dict[int, Peer] = {}
+        # Visitors the edge sent here, by where their connection comes from, until it's routed.
+        self._peers: dict[tuple[str, int], Peer] = {}
+        # Each routed connection's visitor, kept only as long as the connection.
+        self._routed: weakref.WeakKeyDictionary[ServerConnection, Peer] = weakref.WeakKeyDictionary()
         self._server: Server | None = None
         self._ending: set[asyncio.Task[None]] = set()
 
@@ -188,13 +194,15 @@ class WebSocketTransport:
             await self._server.wait_closed()
 
     def _route(self, connection: ServerConnection, request: Request) -> Response | None:
+        # Every request is routed, answered or not, so none leaves its visitor behind.
+        address = connection.remote_address[:2]
+        self._routed[connection] = self._peers.pop(address, None) or Peer(*address)
         if request.path == protocol.CONNECT_PATH or request.path.startswith(protocol.DATA_PATH):
             return None
         return connection.respond(HTTPStatus.NOT_FOUND, "not found\n")
 
     async def _handle(self, connection: ServerConnection) -> None:
-        address = connection.remote_address[:2]
-        peer = self._peers.pop(address[1], None) or Peer(*address)
+        peer = self._routed[connection]
         path = connection.request.path  # type: ignore[union-attr]
         if path == protocol.CONNECT_PATH:
             await self._control(connection, peer)

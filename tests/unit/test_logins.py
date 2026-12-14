@@ -456,3 +456,17 @@ def test_a_login_asked_for_a_saved_server_starts_from_its_login(typed: Typist) -
 
 def test_the_same_version_is_behind_neither() -> None:
     assert logins.behind(protocol.VERSION) is None
+
+
+def test_info_spells_out_what_a_terminal_would_act_on(
+    published: dict[str, object], capsys: pytest.CaptureFixture[str]
+) -> None:
+    two_logins()
+    published["https://a.example.com"] = {**DOCUMENT, "version": "1.0\x1b]52;c;QQ==\x07"}
+    assert cli.main(["info"]) == 0
+    assert "1.0\\x1b]52;c;QQ==\\x07 (this client" in capsys.readouterr().out
+
+
+def test_text_shown_from_a_server_keeps_what_prints_as_it_is() -> None:
+    sent = {"a\\b": ["it's \\ fine", 1, None, {"k": "\x1b"}]}
+    assert protocol.shown(sent) == {"a\\b": ["it's \\ fine", 1, None, {"k": "\\x1b"}]}

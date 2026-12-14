@@ -36,16 +36,26 @@ class BadMessage(Exception):
     pass
 
 
+class Quiet(BadMessage):
+    """The other side sent nothing for as long as it's given."""
+
+
 class Buffer:
     """Reads from any stream that can `read()`, by line and by count, keeping what it read past."""
 
-    def __init__(self, reader: StreamReader, limit: int) -> None:
+    def __init__(self, reader: StreamReader, limit: int, quiet: float | None = None) -> None:
         self._reader = reader
         self._limit = limit
         self._data = b""
+        # How long a read waits for anything at all; None waits on.
+        self.quiet = quiet
 
     async def _more(self) -> bool:
-        chunk = await self._reader.read(CHUNK)
+        try:
+            async with asyncio.timeout(self.quiet):
+                chunk = await self._reader.read(CHUNK)
+        except TimeoutError:
+            raise Quiet(f"nothing for {self.quiet}s") from None
         self._data += chunk
         return bool(chunk)
 
@@ -267,8 +277,11 @@ class Exchange:
         admit: Admit,
         refuse: Callable[[HTTPStatus], bytes],
         watch: Watch,
+        quiet: float | None = None,
     ) -> None:
-        self._from_visitor, self._to_visitor = Buffer(visitor[0], limit), Counted(visitor[1], OUT, watch)
+        # A visitor quiet for `quiet` between requests, or mid-body, is let go of: an idle one holds a tunnel stream.
+        self._from_visitor = Buffer(visitor[0], limit, quiet)
+        self._to_visitor = Counted(visitor[1], OUT, watch)
         self._from_tunnel, self._to_tunnel = Buffer(upstream[0], limit), Counted(upstream[1], IN, watch)
         self._watch = watch
         self._tag = tag
@@ -310,6 +323,9 @@ class Exchange:
     async def _requests_until_cut_off(self, head: bytes, request: Request, entry: Entry | None) -> None:
         try:
             await self._requests(head, request, entry)
+        except Quiet:
+            # Gone quiet mid-request, which the app is still waiting for the rest of: nothing more can come of it.
+            raise _Done from None
         except BadMessage:
             # The visitor stopped mid-request; what it asked before that is still answered.
             self._expected.put_nowait(None)
@@ -327,6 +343,8 @@ class Exchange:
             await copy_body(self._from_visitor, self._to_tunnel, framing)
             await self._to_tunnel.drain()
             if upgrade is not None and await upgrade:
+                # An upgraded connection, like a websocket, can be quiet for as long as it likes.
+                self._from_visitor.quiet = None
                 await self._from_visitor.rest(self._to_tunnel)
                 return
             if closes(head):
@@ -334,6 +352,10 @@ class Exchange:
                 return
             try:
                 head = await self._from_visitor.until(HEAD_END)
+            except Quiet:
+                # Done asking: whatever it asked is still answered, then the connection ends.
+                self._expected.put_nowait(None)
+                return
             except BadMessage:
                 self._expected.put_nowait(_Expect(own=self._refuse(HTTPStatus.REQUEST_HEADER_FIELDS_TOO_LARGE)))
                 return

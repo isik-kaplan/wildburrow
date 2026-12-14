@@ -73,7 +73,8 @@ class Stream:
         # WINDOW is even, so halving it either way is the same number.
         if self._read >= WINDOW // 2 and not self._eof:  # pragma: no mutate
             granted, self._read = self._read, 0
-            await self._mux.quietly(frame(CREDIT, self.id, COUNT.pack(granted)))
+            # Sent without waiting: a read cancelled while it waited would lose both the chunk and the grant.
+            self._mux.later(frame(CREDIT, self.id, COUNT.pack(granted)))
         return chunk
 
     def write(self, data: bytes) -> None:
@@ -178,16 +179,19 @@ class Mux:
         self._answers[stream.id] = asyncio.get_running_loop().call_later(wait, self._expired, stream)
         try:
             await self.send(frame(OPEN, stream.id))
-        except BrokenPipeError as exc:
-            # The connection is gone, and its end lets go of the stream.
-            raise TunnelUnavailable(str(exc)) from exc
+        except BaseException as exc:
+            # Cancelled or failed, with the open perhaps on its way already: letting go closes it there too.
+            self.closed(stream)
+            if isinstance(exc, BrokenPipeError):
+                raise TunnelUnavailable(str(exc)) from exc
+            raise
         return stream
 
     def _expired(self, stream: Stream) -> None:
         del self._answers[stream.id]
         stream._fail(TunnelUnavailable("the client did not open a stream in time"))
         del self._streams[stream.id]
-        self._later(frame(CLOSE, stream.id))
+        self.later(frame(CLOSE, stream.id))
 
     async def accept(self, stream: Stream) -> None:
         await self.quietly(frame(OPENED, stream.id))
@@ -203,9 +207,10 @@ class Mux:
             stream._broke("the stream is closed")
             if (answer := self._answers.pop(stream.id, None)) is not None:
                 answer.cancel()
-            self._later(frame(CLOSE, stream.id))
+            self.later(frame(CLOSE, stream.id))
 
-    def _later(self, data: bytes) -> None:
+    def later(self, data: bytes) -> None:
+        """Sends `data` quietly, without waiting for it to go."""
         task = asyncio.create_task(self.quietly(data))
         # Only keeps the task from being collected before the frame goes out.
         self._closing.add(task)  # pragma: no mutate
@@ -243,6 +248,9 @@ class Mux:
             stream._ended()
         elif kind == CLOSE:
             del self._streams[stream_id]
+            # Closed before it was answered: nothing is left to wait for an answer to.
+            if (answer := self._answers.pop(stream_id, None)) is not None:
+                answer.cancel()
             stream._broke(CLOSED)
         else:
             try:

@@ -415,6 +415,8 @@ async def test_other_root_paths_are_not_found(start_server: StartServer, ws_env)
     assert response.endswith(b"\r\n\r\nnot found\n")
     assert b"\r\nserver:" not in response.lower()
     assert (await get(running.http_port, DOMAIN.upper(), "/"))[0] == 404
+    # Answered without a websocket, each leaves nothing of its visitor behind.
+    assert running.server.transports[1]._peers == {}
 
 
 async def test_root_is_not_found_without_the_websocket_transport(start_server: StartServer) -> None:

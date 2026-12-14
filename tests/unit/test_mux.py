@@ -97,6 +97,7 @@ async def test_a_writer_sends_only_what_the_reader_has_room_for() -> None:
     assert await client.read(WINDOW // 2 - 1) == b"x" * (WINDOW // 2 - 1)
     assert pair.up.sent[1:] == []
     assert await client.read(1) == b"x"
+    await settle()
     assert pair.up.sent[1:] == [frame(CREDIT, 1, mux.COUNT.pack(WINDOW // 2))]
     await draining
     assert len(pair.down.sent[-1]) - mux.HEADER.size == 10
@@ -372,3 +373,63 @@ async def test_a_stream_refused_after_its_end_is_still_refused() -> None:
     await pair.client.refuse(theirs)
     with pytest.raises(TunnelUnavailable, match=r"^the client could not reach its local port$"):
         await stream.read()
+
+
+class Blocked:
+    """A send that waits until let through."""
+
+    def __init__(self, wire: Wire) -> None:
+        self.wire = wire
+        self.through = asyncio.Event()
+
+    async def __call__(self, data: bytes) -> None:
+        await self.through.wait()
+        await self.wire(data)
+
+
+async def test_a_read_never_waits_on_its_grant() -> None:
+    pair = Pair()
+    server, client = await pair.open()
+    server.write(b"r" * WINDOW)
+    await server.drain()
+    blocked = pair.client._send = Blocked(pair.up)
+    # Were it to wait for its grant to go, the read would lose its chunk when cut short, as an edge's is.
+    async with asyncio.timeout(1):
+        assert len(await client.read(WINDOW // 2)) == WINDOW // 2
+    blocked.through.set()
+    await settle()
+    assert pair.up.sent[1:] == [frame(CREDIT, 1, mux.COUNT.pack(WINDOW // 2))]
+    assert len(await client.read()) == WINDOW // 2
+
+
+async def test_an_open_cut_short_lets_go_of_its_stream() -> None:
+    pair = Pair()
+    blocked = pair.server._send = Blocked(pair.down)
+    opening = asyncio.create_task(pair.server.open(pair.wait))
+    await settle()
+    opening.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
+    assert pair.server._streams == pair.server._answers == {}
+    blocked.through.set()
+    await settle()
+    # The open may have gone already: the close lets the client go of it too.
+    assert pair.down.sent == [frame(CLOSE, 1)]
+
+
+async def test_a_stream_the_client_closes_before_answering_waits_for_nothing() -> None:
+    loop = asyncio.get_running_loop()
+    unseen: list[dict[str, object]] = []
+    loop.set_exception_handler(lambda loop, context: unseen.append(context))
+    pair = Pair(wait=0.05)
+    opening = asyncio.create_task(pair.server.open(pair.wait))
+    while not pair.opened:
+        await asyncio.sleep(0)
+    pair.opened[0].close()
+    stream = await opening
+    await asyncio.sleep(0.1)
+    loop.set_exception_handler(None)
+    assert unseen == []
+    assert pair.server._answers == {}
+    assert pair.down.sent == [frame(OPEN, 1)]
+    assert await stream.read() == b""

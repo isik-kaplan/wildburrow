@@ -45,8 +45,8 @@ server = [
     "asyncssh==2.24.1",
     "cryptography==50.0.2",
     "h2==4.4.1",
-    "httpx==0.28.1",
     "josepy==2.2.0",
+    "requests==2.34.2",
 ]
 
 [project.scripts]
@@ -66,6 +66,7 @@ cloudflare = "wildburrow.dns.cloudflare:CloudflareDNS"
 
 [dependency-groups]
 dev = [
+    "httpx==0.28.1",
     "hypothesis==6.169.0",
     "mutmut==3.8.0",
     "pytest==9.1.1",

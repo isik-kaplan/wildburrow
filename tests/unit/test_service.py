@@ -125,19 +125,29 @@ def manager(request: pytest.FixtureRequest, tmp_path: Path, commands: Commands) 
     return request.param(tmp_path)
 
 
-def test_config_keeps_multi_line_values_in_files_of_their_own(manager: service.Manager, tmp_path: Path) -> None:
+def test_config_keeps_every_value_in_the_one_private_file(manager: service.Manager, tmp_path: Path) -> None:
     config = Config(manager)
-    settings = {"WILDBURROW_DOMAIN": "t.example.com", "WILDBURROW_AUTH_KEY_AUTHORIZED_KEYS": "key one\nkey two"}
+    settings = {"WILDBURROW_DOMAIN": "t.example.com", "WILDBURROW_AUTH_PASSWORD_USERS": "a:$argon2id$1\nb:$argon2id$2"}
     config.save(settings, ME)
-    keys = tmp_path / "etc/wildburrow/auth_key_authorized_keys"
-    assert envfile.read(tmp_path / "etc/wildburrow/env") == {
-        "WILDBURROW_DOMAIN": "t.example.com",
-        "WILDBURROW_AUTH_KEY_AUTHORIZED_KEYS_FILE": str(keys),
-    }
-    assert keys.read_text() == "key one\nkey two\n"
+    assert envfile.read(tmp_path / "etc/wildburrow/env") == settings
+    assert sorted(path.name for path in (tmp_path / "etc/wildburrow").iterdir()) == ["env"]
     assert stat.S_IMODE((tmp_path / "etc/wildburrow/env").stat().st_mode) == 0o600
-    assert stat.S_IMODE(keys.stat().st_mode) == 0o644
     assert stat.S_IMODE((tmp_path / "etc/wildburrow").stat().st_mode) == 0o755
+    assert config.load() == settings
+
+
+def test_config_from_before_0_12_0_is_read_and_its_files_go_when_saved(
+    manager: service.Manager, tmp_path: Path
+) -> None:
+    config = Config(manager)
+    config.dir.mkdir(parents=True)
+    keys = config.dir / "auth_key_authorized_keys"
+    keys.write_text("key one\nkey two\n")
+    envfile.write(config.env, {"WILDBURROW_AUTH_KEY_AUTHORIZED_KEYS_FILE": str(keys)}, 0o600)
+    settings = config.load()
+    assert settings == {"WILDBURROW_AUTH_KEY_AUTHORIZED_KEYS": "key one\nkey two"}
+    config.save(settings, ME)
+    assert not keys.exists()
     assert config.load() == settings
 
 
@@ -188,7 +198,7 @@ def test_own_changes_only_what_another_account_needs(
 
 def test_launchd_hands_the_settings_to_the_account(tmp_path: Path, commands: Commands, chowns: list) -> None:
     Config(Launchd(tmp_path)).save({"WILDBURROW_AUTH_TOKEN_HASHES": "a:1\nb:2"}, OTHER)
-    assert sorted(chowns) == [("auth_token_hashes", OTHER.uid, OTHER.gid), ("env", OTHER.uid, OTHER.gid)]
+    assert chowns == [("env", OTHER.uid, OTHER.gid)]
 
 
 def test_systemd_keeps_the_settings_for_root(tmp_path: Path, commands: Commands, chowns: list) -> None:

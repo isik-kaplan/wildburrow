@@ -1,7 +1,8 @@
+import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
-import httpx
+import requests
 
 from wildburrow.config import SECRET, ConfigError
 from wildburrow.dns.base import DNSError
@@ -21,19 +22,19 @@ class CloudflareSettings:
 class CloudflareDNS:
     Settings = CloudflareSettings
 
-    def __init__(self, settings: CloudflareSettings, transport: httpx.AsyncBaseTransport | None = None) -> None:
+    def __init__(self, settings: CloudflareSettings, session: requests.Session | None = None) -> None:
         if not settings.api_token:
             raise ConfigError("api_token is empty")
-        self._client = httpx.AsyncClient(
-            base_url=API, headers={AUTHORIZATION: f"Bearer {settings.api_token}"}, transport=transport, timeout=TIMEOUT
-        )
+        # requests, which acme brings, off the event loop: a few calls per certificate don't need a client of their own.
+        self._session = session or requests.Session()
+        self._session.headers[AUTHORIZATION] = f"Bearer {settings.api_token}"
         self._zones: dict[str, str] = {}
 
     async def _call(self, method: str, path: str, **kwargs: Any) -> Any:
         try:
-            response = await self._client.request(method, path, **kwargs)
+            response = await asyncio.to_thread(self._session.request, method, API + path, timeout=TIMEOUT, **kwargs)
             data = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
+        except (requests.RequestException, ValueError) as exc:
             raise DNSError(f"Cloudflare {method} {path}: {exc}") from exc
         if not data.get("success"):
             raise DNSError(f"Cloudflare {method} {path}: {data.get('errors')}")
@@ -69,4 +70,4 @@ class CloudflareDNS:
         await self._call("POST", f"/zones/{zone}/dns_records", json=body)
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        self._session.close()

@@ -397,3 +397,30 @@ async def test_an_app_too_slow_to_say_hello_is_unavailable_to_every_visitor() ->
     with pytest.raises(AppUnavailable, match=r"^TimeoutError$"):
         async with asyncio.timeout(TIMEOUT):
             await Apps().get(tunnel(silent), PEER, 0.05)
+
+
+async def test_a_request_cut_short_as_it_starts_leaves_its_place_free() -> None:
+    async def answer(headers: Headers, body: bytes) -> Answer:
+        return Answer(body=b"ok")
+
+    async with connected(H2App(answer, max_streams=1)) as connection:
+        flush = connection._flush
+        stuck = asyncio.Event()
+
+        async def stalled() -> None:
+            await stuck.wait()
+
+        connection._flush = stalled  # type: ignore[method-assign]
+        # Cut short as a visitor's reset cuts it, with a body still to come.
+        starting = asyncio.create_task(connection.request(GET, end=False))
+        await asyncio.sleep(0.01)
+        starting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await starting
+        connection._flush = flush  # type: ignore[method-assign]
+        # Anything else that was flushing then goes on.
+        stuck.set()
+        async with asyncio.timeout(TIMEOUT):
+            stream_id, response = await connection.request(GET, end=True)
+            await response.headers
+            assert await body_of(connection, stream_id, response) == b"ok"

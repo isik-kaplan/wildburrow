@@ -454,3 +454,22 @@ async def test_maintain_says_when_it_retries(tmp_path: Path, caplog: pytest.LogC
     assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
         f"getting the *.{DOMAIN} certificate failed; retrying in 0s"
     ]
+
+
+async def test_a_certificate_that_cant_be_read_doesnt_stop_the_others_renewing(tmp_path: Path, caplog) -> None:
+    clock = Clock()
+    issuer = FakeIssuer(lifetime=timedelta(days=40))
+    certs = manager(tmp_path, issuer, clock=clock)
+    for parent in [f"a.{DOMAIN}", DOMAIN]:
+        await certs.ensure(parent)
+    issuer.calls.clear()
+    (tmp_path / "certs" / f"a.{DOMAIN}" / "chain.pem").write_text("not a certificate")
+    clock.now += timedelta(days=15)
+    # One not due yet, between them in the order they're gone through, holds up neither.
+    issuer.lifetime = timedelta(days=400)
+    await certs.ensure(f"b.{DOMAIN}")
+    issuer.calls.clear()
+    with caplog.at_level(logging.ERROR):
+        await certs.renew_due([f"a.{DOMAIN}", f"b.{DOMAIN}"])
+    assert f"renewing *.a.{DOMAIN} failed; will retry" in caplog.text
+    assert [call[0] for call in issuer.calls] == [f"*.{DOMAIN}"]

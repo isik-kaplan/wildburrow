@@ -1,4 +1,6 @@
+import asyncio
 import json
+import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -331,3 +333,55 @@ async def test_a_user_gone_by_a_hand_edit_logs_in_no_more(database: Database) ->
     await invited(users)
     await database.write_now({}, ("UPDATE users SET gone_at = 1 WHERE name = 'carol'", ()))
     assert (await opened(database)).password("carol") is None
+
+
+async def test_one_invite_joined_twice_at_once_lets_one_in(database: Database) -> None:
+    users = await opened(database)
+    code, _ = await users.invite("carol", BY)
+    first, second = await asyncio.gather(
+        users.join(code, HASH, None, None, {}), users.join(code, OTHER_HASH, None, None, {}), return_exceptions=True
+    )
+    assert first == "carol"
+    assert isinstance(second, UserError)
+    assert users.password("carol") == ("carol", HASH)
+
+
+async def test_whether_a_code_is_an_invite_to_use_now(database: Database) -> None:
+    users = await opened(database)
+    code, _ = await users.invite("carol", BY)
+    assert await users.invited(code)
+    assert not await users.invited("wbi_other")
+    await users.join(code, HASH, None, None, {})
+    assert not await users.invited(code)
+
+
+async def test_joining_again_with_the_same_key_under_another_comment_keeps_it(database: Database) -> None:
+    users = await opened(database)
+    key = new_key()
+    await invited(users, key=key)
+    code, _ = await users.invite("carol", BY)
+    renamed = Key(" ".join(key.line.split()[:2]) + " me@new-laptop", key.fingerprint, "new")
+    assert await users.join(code, OTHER_HASH, renamed, None, {}) == "carol"
+    assert users.password("carol") == ("carol", OTHER_HASH)
+    assert users.key(public_data(key.line)) == ("carol", key.fingerprint, "laptop")
+    assert await rows(database, "SELECT count(*) FROM user_keys") == [(1,)]
+
+
+async def test_a_change_that_cant_be_written_leaves_no_user_behind(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    users = await opened(database)
+
+    async def failing(*args: Any) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(database, "write_now", failing)
+        with pytest.raises(sqlite3.OperationalError):
+            await users.invite("carol", BY)
+        with pytest.raises(sqlite3.OperationalError):
+            await users.admit(Identity("tom", "token", "SHA256:t"))
+    assert await users.listing() == []
+    assert users.id_of(Identity("tom", "token", "SHA256:t")) is None
+    await users.invite("carol", BY)
+    assert [user["name"] for user in await users.listing()] == ["carol"]

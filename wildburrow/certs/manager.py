@@ -112,12 +112,16 @@ class CertManager:
     async def renew_due(self, in_use: Iterable[str]) -> None:
         wanted = {self.domain, *in_use}
         for parent in self._store.parents():
-            stored = self._store.load(parent)
-            if parent in wanted and stored is not None and stored.expires - self._clock() < self._renew_before:
-                try:
-                    await self._issue(parent)
-                except Exception:
-                    log.exception("renewing *.%s failed; will retry", parent)
+            if parent not in wanted:
+                continue
+            # One certificate that can't be read or renewed mustn't stop the rest, or this loop.
+            try:
+                stored = self._store.load(parent)
+                if stored is None or stored.expires - self._clock() >= self._renew_before:
+                    continue
+                await self._issue(parent)
+            except Exception:
+                log.exception("renewing *.%s failed; will retry", parent)
 
     async def maintain(self, in_use: Callable[[], Iterable[str]], interval: float, retry: float) -> None:
         while True:

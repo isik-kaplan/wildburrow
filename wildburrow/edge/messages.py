@@ -12,6 +12,10 @@ TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 NOWHERE = Peer("", 0)
 VERSION = re.compile(r"HTTP/1\.[01]")
 WHITESPACE = " \t"
+# What would end a line for some parsers and not others.
+UNSAFE = re.compile("[\r\n\0]")
+# Headers about the HTTP/1.1 connection, which mean nothing over HTTP/2 and which it refuses.
+HOP_BY_HOP = frozenset({"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade"})
 TEXT = "text/plain; charset=utf-8"
 JSON = "application/json"
 # Asks search engines not to index a page or follow its links.
@@ -61,6 +65,9 @@ def parse_request(head: bytes) -> Request:
         raise BadRequest("non-ascii request head")
     text = head.decode()
     request_line, *header_lines = text.removesuffix("\r\n\r\n").split("\r\n")
+    if any(UNSAFE.search(line) for line in (request_line, *header_lines)):
+        # A lone CR or LF ends a line for some apps and not here: what's one header here could be two there.
+        raise BadRequest("a bare CR, LF or NUL in the request head")
     parts = request_line.split(" ")
     if len(parts) != 3 or not TOKEN.fullmatch(parts[0]) or not VERSION.fullmatch(parts[2]):
         raise BadRequest("malformed request line")

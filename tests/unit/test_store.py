@@ -141,6 +141,8 @@ def test_a_file_that_isnt_ours_or_is_newer_is_refused(tmp_path: Path, setup: str
         other.executescript(setup)
     with pytest.raises(DatabaseError, match=f"^{re.escape(f'{path} {message}')}$"):
         connect(str(path))
+    # Another app's file is left as it was.
+    assert peek(path, "PRAGMA journal_mode") == [("delete" if "isn't" in message else "wal",)]
 
 
 def version_one(path: Path, *writes: str) -> None:
@@ -787,3 +789,65 @@ async def test_minimal_keeps_only_whats_live(minimal: Recorder) -> None:
 
 def test_tunnels_without_a_session_go_unrecorded() -> None:
     assert FakeTunnel(ALICE).records == []
+
+
+@pytest.mark.parametrize("value", ["\ud800", 2**63])
+async def test_a_value_sqlite_cant_take_leaves_no_transaction_open(tmp_path: Path, value: object) -> None:
+    db = Database(Storage(str(tmp_path / "w.db")))
+    await db.open()
+    db.write("INSERT INTO logs (id, run_id, at, level, logger, message) VALUES (1, NULL, 0, 'INFO', 'x', ?)", value)
+    with pytest.raises(UnicodeEncodeError if isinstance(value, str) else OverflowError):
+        await db.flush()
+    run_row(db)
+    await db.flush()
+    assert await db.read("SELECT count(*) FROM runs") == [(1,)]
+    await db.close()
+
+
+async def test_the_batches_go_on_after_a_value_sqlite_cant_take(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(database, "BATCH_SECONDS", 0.01)
+    db = Database(Storage(str(tmp_path / "w.db")))
+    await db.open()
+    db.write("INSERT INTO logs (id, run_id, at, level, logger, message) VALUES (1, NULL, 0, 'INFO', 'x', ?)", "\ud800")
+    async with asyncio.timeout(2):
+        while not caplog.records:
+            await asyncio.sleep(0.01)
+    assert caplog.records[0].getMessage().startswith("could not write to the database: 'utf-8' codec can't encode")
+    run_row(db)
+    async with asyncio.timeout(2):
+        while await db.read("SELECT count(*) FROM runs") != [(1,)]:
+            await asyncio.sleep(0.01)
+    await db.close()
+    caplog.clear()
+
+
+async def test_a_clock_set_back_keeps_each_end_at_its_start(recorder: Recorder) -> None:
+    recorder.auth("websocket", "token", PEER, ALICE, None)
+    one = session()
+    recorder.session_opened(one, False, {})
+    lock = lock_of(recorder)
+    recorder.lock_made(lock, ALICE, {})
+    tunnel = recorder.tunnel_opened(one, lock, False, {"foo": "http://foo.example.com"})
+    recorder.handoff(lock, lock.entries[f"{LINK}:bob"], "d" * 64, "a.foo.example.com")
+    await rows(recorder, "SELECT 1")
+    # Set back, as a VM restored from a snapshot or a clock synced at last does.
+    recorder._database._clock.now -= DAY  # type: ignore[attr-defined]
+    recorder.identity(ALICE)
+    recorder.redeemed("d" * 64)
+    recorder.tunnel_closed(tunnel)
+    recorder.session_closed(one, "gone", None)
+    assert await rows(recorder, "SELECT last_seen_at FROM identities") == [(NOW,)]
+    assert await rows(recorder, "SELECT redeemed_at FROM handoff_codes") == [(NOW,)]
+    assert await rows(recorder, "SELECT closed_at FROM tunnels") == [(NOW,)]
+    assert await rows(recorder, "SELECT ended_at FROM sessions") == [(NOW,)]
+
+
+async def test_a_run_stopped_after_its_clock_was_set_back_stops_where_it_started(tmp_path: Path) -> None:
+    clock = Clock()
+    recorder = Recorder(Database(Storage(str(tmp_path / "w.db"), Record.EVERYTHING, DAY, None), clock))
+    await recorder.open("0.5.0", "host", "example.com", {})
+    clock.now -= DAY
+    await recorder.close()
+    assert peek(tmp_path / "w.db", "SELECT started_at, stopped_at FROM runs") == [(NOW, NOW)]

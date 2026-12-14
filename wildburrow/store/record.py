@@ -27,13 +27,15 @@ DENIED = "SELECT id, name, revoked_at FROM tokens WHERE revoked_at IS NOT NULL"
 # A row denying every token for a name minted before its revoked_at; no token's id has a colon.
 NAME_ROW = "name:"
 RUN = "INSERT INTO runs (id, version, hostname, domain, settings, started_at) VALUES (?, ?, ?, ?, ?, ?)"
-RUN_STOPPED = "UPDATE runs SET stopped_at = ? WHERE id = ?"
+# Each end is written no earlier than its start: a clock set back between them would otherwise break the table's check,
+# and the whole batch with it.
+RUN_STOPPED = "UPDATE runs SET stopped_at = max(?, started_at) WHERE id = ?"
 LOG = "INSERT INTO logs (run_id, at, level, logger, message) VALUES (?, ?, ?, ?, ?)"
 IDENTITY = (
     "INSERT INTO identities (id, method, subject, name, user_id, first_seen_at, last_seen_at) "
     "VALUES (?, ?, ?, ?, ?, ?, ?)"
 )
-IDENTITY_SEEN = "UPDATE identities SET name = ?, user_id = ?, last_seen_at = ? WHERE id = ?"
+IDENTITY_SEEN = "UPDATE identities SET name = ?, user_id = ?, last_seen_at = max(?, first_seen_at) WHERE id = ?"
 # What a token says of itself is kept from whichever of registering, using or denying it came first.
 GRANT_USED = (
     "INSERT INTO tokens (id, identity_id, name, names, expires_at, issued_at, first_used_at, last_used_at) "
@@ -75,7 +77,7 @@ SESSION = (
 )
 SESSION_GONE = "DELETE FROM sessions WHERE id = ?"
 SESSION_ENDED = (
-    "UPDATE sessions SET ended_at = ?, end_reason = coalesce(end_reason, ?), "
+    "UPDATE sessions SET ended_at = max(?, started_at), end_reason = coalesce(end_reason, ?), "
     "ended_by_command_id = coalesce(ended_by_command_id, ?) WHERE id = ?"
 )
 COMMAND = "INSERT INTO commands (id, session_id, at, kind, request) VALUES (?, ?, ?, ?, ?)"
@@ -86,7 +88,7 @@ TUNNEL_REJECTED = (
 )
 TUNNEL_NAME = "INSERT INTO tunnel_names (tunnel_id, name, url) VALUES (?, ?, ?)"
 TUNNEL_GONE = "DELETE FROM tunnels WHERE id = ?"
-TUNNEL_CLOSED = "UPDATE tunnels SET closed_at = ? WHERE id = ?"
+TUNNEL_CLOSED = "UPDATE tunnels SET closed_at = max(?, opened_at) WHERE id = ?"
 LOCK = (
     "INSERT INTO locks (id, identity_id, home, on_domain, settings, created_at) VALUES (?, ?, ?, ?, ?, ?) "
     "ON CONFLICT (id) DO UPDATE SET home = excluded.home, settings = excluded.settings, ended_at = NULL"
@@ -107,7 +109,7 @@ LOGIN_ATTEMPT = (
     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 HANDOFF = "INSERT INTO handoff_codes (digest, credential_id, host, created_at) VALUES (?, ?, ?, ?)"
-REDEEMED = "UPDATE handoff_codes SET redeemed_at = ? WHERE digest = ?"
+REDEEMED = "UPDATE handoff_codes SET redeemed_at = max(?, created_at) WHERE digest = ?"
 CONNECTION = "INSERT INTO connections (id, run_id, at, scheme, address, port, via_proxy) VALUES (?, ?, ?, ?, ?, ?, ?)"
 CONNECTION_CLOSED = (
     "UPDATE connections SET tunnel_id = ?, bytes_in = ?, bytes_out = ?, duration_ms = ?, truncated = ? WHERE id = ?"

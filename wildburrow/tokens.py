@@ -45,6 +45,7 @@ def new_token() -> str:
 
 
 def digest(token: str) -> str:
+    """The sha256 of `token`, in hex: how a secret is kept, a token's or any other's."""
     return hashlib.sha256(token.encode()).hexdigest()
 
 

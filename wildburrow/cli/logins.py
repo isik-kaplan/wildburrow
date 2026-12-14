@@ -19,7 +19,7 @@ def published(config: ClientConfig) -> dict[str, Any] | None:
     """What the server publishes about itself, or None from one before 0.2.0, or one that can't be reached."""
     data = discovery.read(config.url or f"https://{config.server}")
     try:
-        document = None if data is None else json.loads(data)
+        document = None if data is None else protocol.shown(json.loads(data))
     except ValueError, RecursionError:
         return None
     return document if isinstance(document, dict) else None

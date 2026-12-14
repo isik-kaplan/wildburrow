@@ -13,6 +13,7 @@ from typing import Any
 
 from wildburrow import locks, protocol
 from wildburrow.locks import LINK, PASSWORD, LockSettings
+from wildburrow.tokens import digest
 
 ATTEMPT_WINDOW = 60
 MAX_CODES = 1000
@@ -28,10 +29,6 @@ SEEN_EVERY = 60
 def _b64(data: bytes) -> str:
     # Only digests come here, whose last character is never an X, so stripping one too is the same program.
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()  # pragma: no mutate
-
-
-def digest(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def challenge(verifier: str) -> str:

@@ -95,6 +95,7 @@ class Config:
 
     def load(self) -> dict[str, str]:
         settings = envfile.read(self.env)
+        # Before 0.12.0, values that span lines were kept in files of their own beside the rest.
         for var in [var for var in settings if var.endswith(FILE_SUFFIX)]:
             path = Path(settings[var])
             if path.parent == self.dir:
@@ -103,22 +104,13 @@ class Config:
         return settings
 
     def save(self, settings: dict[str, str], account: Account) -> None:
-        """Values that span lines, like authorized keys, go in files of their own beside the rest."""
+        """Every value in the one file only the service reads, those that span lines too, like authorized keys."""
         owner = self.manager.file_owner(account)
         self.dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+        # Files an older wildburrow kept values in, readable by anyone.
         for stale in self.dir.iterdir():
             stale.unlink()
-        single = {}
-        for var, value in settings.items():
-            if envfile.fits(value):
-                single[var] = value
-                continue
-            path = self.dir / var.removeprefix(PREFIX).lower()
-            path.write_text(value + "\n")
-            path.chmod(0o644)
-            own(path, owner)
-            single[var + FILE_SUFFIX] = str(path)
-        envfile.write(self.env, single, 0o600)
+        envfile.write(self.env, settings, 0o600)
         own(self.env, owner)
 
     def remove(self) -> None:

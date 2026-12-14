@@ -80,6 +80,23 @@ def decode(message: str | bytes) -> dict[str, Any]:
     return data
 
 
+def heard(message: str | bytes) -> dict[str, Any]:
+    """A message from a server, as a client may print it."""
+    return shown(decode(message))
+
+
+def shown[T](value: T) -> T:
+    """`value`, and every string in it, with what a terminal would act on spelled out instead: a server's text can't
+    then move the cursor, rewrite what was printed, or set the clipboard."""
+    if isinstance(value, str):
+        return "".join(char if char.isprintable() else repr(char)[1:-1] for char in value)  # type: ignore[return-value]
+    if isinstance(value, dict):
+        return {shown(key): shown(item) for key, item in value.items()}  # type: ignore[return-value]
+    if isinstance(value, list):
+        return [shown(item) for item in value]  # type: ignore[return-value]
+    return value
+
+
 class WebSocketStream:
     def __init__(self, ws: Connection) -> None:
         self._ws = ws

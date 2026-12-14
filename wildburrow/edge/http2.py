@@ -8,7 +8,6 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
-import re
 from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 
@@ -45,7 +44,17 @@ from wildburrow.edge.exchange import (
     response_framing,
     status_of,
 )
-from wildburrow.edge.messages import HEAD_END, NOINDEX, TOKEN, BadRequest, Request, parse_request, response
+from wildburrow.edge.messages import (
+    HEAD_END,
+    HOP_BY_HOP,
+    NOINDEX,
+    TOKEN,
+    UNSAFE,
+    BadRequest,
+    Request,
+    parse_request,
+    response,
+)
 from wildburrow.edge.watch import Counted, Watch
 from wildburrow.store.record import IN, OUT
 from wildburrow.streams import CHUNK
@@ -55,10 +64,6 @@ ALPN = "h2"
 # How many requests a visitor may have going at once on one connection, each its own tunnel stream.
 MAX_STREAMS = 100
 # What no header may carry, since the app reads every one back off a line of HTTP/1.1.
-UNSAFE = re.compile(rb"[\r\n\0]")
-UNSAFE_TEXT = re.compile(r"[\r\n\0]")
-# Headers about the HTTP/1.1 connection to the app, which mean nothing to a visitor over HTTP/2.
-HOP_BY_HOP = frozenset({"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade"})
 LAST_CHUNK = b"0" + LINE_END + LINE_END
 
 # Where a request goes: the edge's own response, or a tunnel's app.
@@ -111,7 +116,7 @@ def request_head(headers: list[tuple[bytes, bytes]], bodiless: bool) -> bytes:
     cookies: list[bytes] = []
     host = b""
     for name, value in headers:
-        if UNSAFE.search(name) or UNSAFE.search(value):
+        if UNSAFE.search(name.decode(HEADER_CODING)) or UNSAFE.search(value.decode(HEADER_CODING)):
             raise BadRequest("unsafe header")
         if name.startswith(b":"):
             pseudo[name] = value
@@ -141,7 +146,7 @@ def response_headers(head: bytes) -> list[tuple[str, str]]:
         name, sep, value = line.decode(HEADER_CODING).partition(":")
         name, value = name.strip().lower(), value.strip()
         # What a browser would drop the whole connection over, for every request on it.
-        if not sep or not TOKEN.fullmatch(name) or UNSAFE_TEXT.search(value):
+        if not sep or not TOKEN.fullmatch(name) or UNSAFE.search(value):
             raise BadMessage("malformed header line")
         found.append((name, value))
     dropped = HOP_BY_HOP | {
@@ -185,6 +190,14 @@ class Http2:
         # Tunnel streams with nothing going, for the next request to the same tunnel.
         self._idle: dict[Destination, list[_Upstream]] = {}
         self._window = asyncio.Event()
+        self._quiet: asyncio.Timeout | None = None
+
+    def _idle_or_not(self) -> None:
+        """Quiet with nothing going is idle, and let go of after a while; with streams going, a long answer or a stream
+        like gRPC's can keep the visitor quiet as long as it likes."""
+        if self._quiet is not None:
+            idle = None if self._streams else asyncio.get_running_loop().time() + self._timeout
+            self._quiet.reschedule(idle)
 
     async def run(self) -> None:
         self._conn.initiate_connection()
@@ -195,7 +208,13 @@ class Http2:
             # Until the visitor goes, or says it's going, which h2 lets nothing more be sent after.
             while data and self._received(data):
                 await self._flush()
-                data = await self._reader.read(CHUNK)
+                try:
+                    async with asyncio.timeout(None) as self._quiet:
+                        self._idle_or_not()
+                        data = await self._reader.read(CHUNK)
+                finally:
+                    # Only a read waiting can be let go of: a finished timeout can't be changed.
+                    self._quiet = None
             await self._flush()
         except OSError, TimeoutError:
             pass
@@ -227,6 +246,7 @@ class Http2:
         match event:
             case RequestReceived(stream_id=int(stream_id), headers=headers):
                 stream = self._streams[stream_id] = _Stream(stream_id)
+                self._idle_or_not()
                 task = asyncio.create_task(self._serve(stream, list(headers or []), event.stream_ended is not None))
                 stream.task = task
                 self._tasks.add(task)
@@ -270,6 +290,7 @@ class Http2:
             self._reset(stream, ErrorCodes.INTERNAL_ERROR)
         finally:
             del self._streams[stream.id]
+            self._idle_or_not()
             # What the visitor sent that no one read still takes up the connection's window.
             while not stream.body.empty():
                 if (item := stream.body.get_nowait()) is not None:

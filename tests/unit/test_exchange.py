@@ -24,6 +24,7 @@ from wildburrow.edge.exchange import (
     Buffer,
     Exchange,
     Framing,
+    Quiet,
     closes,
     copy_body,
     request_framing,
@@ -255,7 +256,8 @@ async def test_a_request_that_closes_gets_its_answer_and_nothing_after(ctx: Serv
 
 
 async def test_the_app_closing_between_responses_closes_the_visitor(ctx: ServerContext) -> None:
-    async with app(ctx, replying(OK)), running(ctx) as edge:
+    # Allowed to be quiet for longer than the test waits, so only the app closing can end it in time.
+    async with app(ctx, replying(OK)), running(ctx, header_timeout=10) as edge:
         reader, writer = await asyncio.open_connection("127.0.0.1", edge.port)
         writer.write(request())
         async with asyncio.timeout(2):
@@ -653,3 +655,64 @@ async def test_a_stream_no_app_took_is_answered_and_recorded_as_a_bad_gateway(
     assert [call for call in seen.calls if call[0] == "request"] == [("request", "/a", None, 502)]
     unreachable = "the client could not reach its local port"
     assert caplog.messages == [f"could not reach the client for {HOST}: {unreachable}"]
+
+
+async def test_a_visitor_quiet_between_requests_is_let_go_of_once_answered(ctx: ServerContext) -> None:
+    async def slow(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        # Longer than the visitor may be quiet: waiting on an answer still gets it.
+        await asyncio.sleep(0.4)
+        writer.write(OK)
+        await writer.drain()
+        await reader.read()
+
+    async with app(ctx, slow), running(ctx) as edge:
+        reader, writer = await asyncio.open_connection("127.0.0.1", edge.port)
+        writer.write(request())
+        async with asyncio.timeout(2):
+            assert await reader.read() == ours(OK)
+        writer.close()
+
+
+async def test_a_visitor_quiet_mid_body_is_let_go_of(ctx: ServerContext) -> None:
+    ended = asyncio.Event()
+
+    async def waiting(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        await reader.read()
+        ended.set()
+
+    async with app(ctx, waiting), running(ctx) as edge:
+        reader, writer = await asyncio.open_connection("127.0.0.1", edge.port)
+        writer.write(request("/", "Content-Length: 10", body=b"abc"))
+        async with asyncio.timeout(2):
+            assert await reader.read() == b""
+            # The app's side is let go of too.
+            await ended.wait()
+        writer.close()
+
+
+async def test_an_upgraded_visitor_can_be_quiet(ctx: ServerContext) -> None:
+    switched = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+
+    async def echo(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.write(b"<" + await reader.readexactly(4) + b">")
+        await writer.drain()
+
+    async with app(ctx, replying(switched, then=echo)), running(ctx) as edge:
+        reader, writer = await asyncio.open_connection("127.0.0.1", edge.port)
+        writer.write(request("/ws", "Upgrade: websocket", "Connection: Upgrade"))
+        async with asyncio.timeout(2):
+            assert await reader.readexactly(len(switched)) == switched
+        # Quiet for longer than a visitor may be between requests.
+        await asyncio.sleep(0.4)
+        writer.write(b"ping")
+        async with asyncio.timeout(2):
+            assert await reader.read() == b"<ping>"
+        writer.close()
+
+
+async def test_a_read_given_a_limit_says_how_long_it_waited() -> None:
+    reader = asyncio.StreamReader()
+    with pytest.raises(Quiet, match=r"^nothing for 0\.01s$"):
+        await Buffer(reader, 100, 0.01).some(1)

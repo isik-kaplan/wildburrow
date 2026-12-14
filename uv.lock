@@ -1176,12 +1176,13 @@ server = [
     { name = "asyncssh" },
     { name = "cryptography" },
     { name = "h2" },
-    { name = "httpx" },
     { name = "josepy" },
+    { name = "requests" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "httpx" },
     { name = "hypothesis" },
     { name = "mutmut" },
     { name = "pytest" },
@@ -1200,16 +1201,17 @@ requires-dist = [
     { name = "click", specifier = "==8.5.0" },
     { name = "cryptography", marker = "extra == 'server'", specifier = "==50.0.2" },
     { name = "h2", marker = "extra == 'server'", specifier = "==4.4.1" },
-    { name = "httpx", marker = "extra == 'server'", specifier = "==0.28.1" },
     { name = "isik", extras = ["cli"], specifier = "==0.35.1" },
     { name = "josepy", marker = "extra == 'server'", specifier = "==2.2.0" },
     { name = "questionary", specifier = "==2.1.1" },
+    { name = "requests", marker = "extra == 'server'", specifier = "==2.34.2" },
     { name = "websockets", specifier = "==17.2" },
 ]
 provides-extras = ["server"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "hypothesis", specifier = "==6.169.0" },
     { name = "mutmut", specifier = "==3.8.0" },
     { name = "pytest", specifier = "==9.1.1" },

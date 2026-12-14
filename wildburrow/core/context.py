@@ -1,6 +1,5 @@
 import asyncio
 import dataclasses
-import hashlib
 import logging
 import time
 from collections.abc import Callable, Sequence
@@ -30,10 +29,11 @@ from wildburrow.core.types import (
     TokenCredential,
     Tunnel,
 )
-from wildburrow.core.users import INVITE_SECONDS, Key, UserError, Users
+from wildburrow.core.users import INVITE_SECONDS, INVITE_UNUSABLE, Key, UserError, Users
 from wildburrow.locks import LABEL, LINK, PAGES, next_links, safe_path
 from wildburrow.store.record import NAME_ROW, Recorder, acting
 from wildburrow.store.users import UserStore
+from wildburrow.tokens import digest
 from wildburrow.tokens import is_id as is_token_id
 
 if TYPE_CHECKING:
@@ -477,13 +477,15 @@ class ServerContext:
                 return {"error": "that public key can't be read"}
             label = str(request.get("label") or found.get_comment() or "key")
             key = Key(found.export_public_key().decode().strip(), found.get_fingerprint(), label)
+        code = str(request["code"])
+        if not await self.users.invited(code):
+            # Before hashing: a hash takes a lot of memory and time, which no one should cost without a real invite.
+            return {"error": INVITE_UNUSABLE}
         hashed = None if password is None else await asyncio.to_thread(PasswordHasher().hash, str(password))
         alias = request.get("alias")
         context = {"by": "join", "transport": transport, "address": peer.host}
         try:
-            name = await self.users.join(
-                str(request["code"]), hashed, key, None if alias is None else str(alias), context
-            )
+            name = await self.users.join(code, hashed, key, None if alias is None else str(alias), context)
         except UserError as exc:
             return {"error": str(exc)}
         log.info("%s joined from %s", name, peer.host)
@@ -502,5 +504,5 @@ def lock_record(lock: Lock) -> dict[str, Any]:
     settings = dataclasses.asdict(lock.settings)
     for page in PAGES:
         if settings[page]:
-            settings[page] = hashlib.sha256(settings[page].encode()).hexdigest()
+            settings[page] = digest(settings[page])
     return settings

@@ -1,6 +1,6 @@
 """Everyone who can log in, as users: those the settings name, signed tokens' holders, and those invited at runtime."""
 
-import hashlib
+import asyncio
 import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -13,11 +13,13 @@ from wildburrow.config import PREFIX, ConfigError
 from wildburrow.core.types import Identity
 from wildburrow.store import users as store
 from wildburrow.store.users import DATABASE, SETTINGS, TOKEN, User, UserStore, Write
+from wildburrow.tokens import digest
 
 INVITE_PREFIX = "wbi_"
 INVITE_BYTES = 24
 # How long an invite can wait to be used, unless the admin says otherwise.
 INVITE_SECONDS = 7 * 24 * 3600
+INVITE_UNUSABLE = "that invite can't be used: it was used, ended or ran out"
 BAD_NAME = "{!r} can't be a name: 1-64 characters, with no spaces or colons"
 
 
@@ -32,10 +34,6 @@ class Key:
     line: str
     fingerprint: str
     label: str
-
-
-def digest(code: str) -> str:
-    return hashlib.sha256(code.encode()).hexdigest()
 
 
 def public_data(line: str) -> bytes:
@@ -62,6 +60,8 @@ class Users:
         self.run_id: int | None = None
         # Whether users invited here are lost when the server stops.
         self.memory = store.memory
+        # One join at a time, so an invite can't be spent twice by two at once.
+        self._joining = asyncio.Lock()
 
     def _context(self, context: dict[str, Any]) -> dict[str, Any]:
         return {"run": self.run_id, **context}
@@ -145,11 +145,12 @@ class Users:
         if user is None:
             user = User(self._store.next_id("users"), name, TOKEN)
             write: Write = (store.USER, (user.id, name, TOKEN, self._store.now()))
-            self._add(user)
         else:
             write = (store.SOURCE, (TOKEN, user.id))
-            user.source, user.gone = TOKEN, False
         await self._store.write(self._context({"by": "token", "identity": identity.subject}), write)
+        # Only once written, so a failed write leaves no user here the database lacks.
+        user.source, user.gone = TOKEN, False
+        self._add(user)
         return True
 
     # Changes, by an admin
@@ -173,17 +174,22 @@ class Users:
         if user is None:
             user = User(self._store.next_id("users"), name, DATABASE)
             writes.append((store.USER, (user.id, name, DATABASE, now)))
-            self._add(user)
         elif user.gone:
             writes.append((store.BACK, (user.id,)))
-            user.gone = False
         expires = now + seconds
         writes += [
             (store.INVITES_ENDED, (now, user.id)),
             (store.INVITE, (self._store.next_id("invites"), user.id, digest(code), now, expires, command)),
         ]
         await self._store.write(self._context(context), *writes)
+        # Only once written, so a failed write leaves no user here the database lacks.
+        user.gone = False
+        self._add(user)
         return code, expires
+
+    async def invited(self, code: str) -> bool:
+        """Whether `code` is an invite that can be used now: checked before the work joining with it costs."""
+        return await self._store.invite_for(digest(code)) is not None
 
     async def join(
         self, code: str, password: str | None, key: Key | None, alias: str | None, context: dict[str, Any]
@@ -191,9 +197,15 @@ class Users:
         """Sets up the login an invite was for, spending it; the user's name. `password` comes hashed."""
         if password is None and key is None:
             raise UserError("joining sets a password, a key, or both")
+        async with self._joining:
+            return await self._join(code, password, key, alias, context)
+
+    async def _join(
+        self, code: str, password: str | None, key: Key | None, alias: str | None, context: dict[str, Any]
+    ) -> str:
         found = await self._store.invite_for(digest(code))
         if found is None:
-            raise UserError("that invite can't be used: it was used, ended or ran out")
+            raise UserError(INVITE_UNUSABLE)
         invite, user_id = found
         user = next(user for user in self._by_name.values() if user.id == user_id)
         if alias is not None:
@@ -201,13 +213,14 @@ class Users:
                 raise UserError(BAD_NAME.format(alias))
             if alias != user.alias and (alias in self._by_name or alias in self._aliases):
                 raise UserError(f"{alias} is taken")
-        if key is not None and (
-            key.fingerprint in self._settings_keys or self._keys.get(public_data(key.line), user) is not user
-        ):
+        data = None if key is None else public_data(key.line)
+        if key is not None and (key.fingerprint in self._settings_keys or self._keys.get(data, user) is not user):
             raise UserError("that key already logs someone else in")
+        # A key already theirs stays as it is, whatever its comment says now.
+        new_key = key if key is not None and data not in self._keys else None
         now = self._store.now()
         writes: list[Write] = [(store.INVITE_USED, (now, invite)), (store.JOINED, (alias, password, now, user.id))]
-        if key is not None and key.line not in user.keys:
+        if key is not None and key is new_key:
             writes.append(
                 (store.KEY, (self._store.next_id("user_keys"), user.id, key.fingerprint, key.line, key.label, now))
             )
@@ -219,9 +232,9 @@ class Users:
             self._aliases[alias] = user
         if password is not None:
             user.password = password
-        if key is not None:
-            user.keys[key.line] = (key.fingerprint, key.label)
-            self._keys[public_data(key.line)] = user
+        if new_key is not None:
+            user.keys[new_key.line] = (new_key.fingerprint, new_key.label)
+            self._keys[public_data(new_key.line)] = user
         return user.name
 
     def identities(self, name: str) -> list[Identity]:

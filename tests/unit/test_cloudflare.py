@@ -1,7 +1,10 @@
 import json
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
-import httpx
 import pytest
+import requests
+from requests.adapters import BaseAdapter
 
 from wildburrow.config import ConfigError
 from wildburrow.dns.base import DNSError
@@ -16,43 +19,70 @@ class FakeCloudflare:
         self.records: dict[str, dict] = {}
         self.requests: list[tuple[str, str]] = []
         self.queried: list[str] = []
-        self.failures: dict[int, httpx.Response | Exception] = {}
+        self.failures: dict[int, requests.Response | Exception] = {}
+        self.timeouts: list[object] = []
 
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        assert request.headers["authorization"] == f"Bearer {TOKEN}"
-        if failure := self.failures.get(len(self.requests)):
-            self.requests.append((request.method, request.url.path))
+    def __call__(self, request: requests.PreparedRequest) -> requests.Response:
+        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+        url = urlsplit(request.url)
+        params = {key: values[0] for key, values in parse_qs(url.query).items()}
+        # A response that isn't ok is falsy, so it's checked against None.
+        if (failure := self.failures.get(len(self.requests))) is not None:
+            self.requests.append((request.method, url.path))
             if isinstance(failure, Exception):
                 raise failure
             return failure
-        self.requests.append((request.method, request.url.path))
-        path = request.url.path.removeprefix("/client/v4")
+        self.requests.append((request.method, url.path))
+        path = url.path.removeprefix("/client/v4")
         if path == "/zones":
             assert request.method == "GET"
-            name = request.url.params["name"]
+            name = params["name"]
             self.queried.append(name)
             result = [{"id": self.zones[name], "name": name}] if name in self.zones else []
             return self.ok(result)
         zone, _, rest = path.removeprefix("/zones/").partition("/")
         assert zone in self.zones.values()
         if request.method == "POST":
-            record = {"id": f"r{len(self.records)}", **json.loads(request.content)}
+            record = {"id": f"r{len(self.records)}", **json.loads(request.body)}  # type: ignore[arg-type]
             self.records[record["id"]] = record
             return self.ok(record)
         if request.method == "DELETE":
             del self.records[rest.removeprefix("dns_records/")]
             return self.ok({})
         assert request.method == "GET"
-        name = request.url.params["name"]
+        name = params["name"]
         return self.ok([r for r in self.records.values() if r["name"] == name])
 
     @staticmethod
-    def ok(result: object) -> httpx.Response:
-        return httpx.Response(200, json={"success": True, "errors": [], "result": result})
+    def ok(result: object) -> requests.Response:
+        return answer(200, json.dumps({"success": True, "errors": [], "result": result}))
+
+
+def answer(status: int, text: str) -> requests.Response:
+    found = requests.Response()
+    found.status_code, found._content = status, text.encode()
+    return found
+
+
+class Adapter(BaseAdapter):
+    """Hands every request to the fake, as Cloudflare would answer it."""
+
+    def __init__(self, fake: FakeCloudflare) -> None:
+        super().__init__()
+        self.fake = fake
+
+    def send(self, request: requests.PreparedRequest, **options: Any) -> requests.Response:  # type: ignore[override]
+        self.fake.timeouts.append(options["timeout"])
+        return self.fake(request)
+
+    def close(self) -> None:
+        pass
 
 
 def provider(fake: FakeCloudflare, **settings: str) -> CloudflareDNS:
-    return CloudflareDNS(CloudflareSettings(**({"api_token": TOKEN} | settings)), httpx.MockTransport(fake))
+    session = requests.Session()
+    session.mount("https://", Adapter(fake))
+    return CloudflareDNS(CloudflareSettings(**({"api_token": TOKEN} | settings)), session)
 
 
 async def test_txt_records_land_in_the_closest_zone() -> None:
@@ -92,9 +122,9 @@ OPERATIONS = {
 @pytest.mark.parametrize(
     ("failure", "message"),
     [
-        (httpx.Response(200, json={"success": False, "errors": [{"code": 9109}]}), "[{'code': 9109}]"),
-        (httpx.Response(502, text="<html>bad gateway</html>"), "Expecting value: line 1 column 1 (char 0)"),
-        (httpx.ConnectError("refused"), "refused"),
+        (answer(200, json.dumps({"success": False, "errors": [{"code": 9109}]})), "[{'code': 9109}]"),
+        (answer(502, "<html>bad gateway</html>"), "Expecting value: line 1 column 1 (char 0)"),
+        (requests.ConnectionError("refused"), "refused"),
     ],
 )
 @pytest.mark.parametrize(
@@ -108,7 +138,7 @@ OPERATIONS = {
     ],
 )
 async def test_api_failures_raise_dns_errors(
-    failure: httpx.Response | Exception, message: str, operation: str, request_number: int, call: str
+    failure: requests.Response | Exception, message: str, operation: str, request_number: int, call: str
 ) -> None:
     fake = FakeCloudflare({"example.com": "z1"})
     fake.failures[request_number] = failure
@@ -125,8 +155,16 @@ async def test_missing_zone() -> None:
     assert fake.queried == ["x.example.org", "example.org"]
 
 
-def test_requests_are_authorized_and_bounded() -> None:
-    assert provider(FakeCloudflare({}))._client.timeout == httpx.Timeout(30)
+async def test_requests_are_bounded_in_time() -> None:
+    fake = FakeCloudflare({"example.com": "z1"})
+    await provider(fake).ensure_cname("app.example.com", "example.com")
+    assert fake.timeouts == [30] * 4
+
+
+def test_a_session_of_its_own_is_made_unless_given() -> None:
+    dns = CloudflareDNS(CloudflareSettings(api_token=TOKEN))
+    assert isinstance(dns._session, requests.Session)
+    assert dns._session.headers["Authorization"] == f"Bearer {TOKEN}"
 
 
 def test_token_is_required() -> None:

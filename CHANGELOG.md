@@ -28,6 +28,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   Clients before 0.12.0 can't read the new file: going back to one means logging in again.
 - **`--server HOST` uses HOST's own saved login.** Before, it sent the saved login's token, user and key to
   whichever server was named.
+- **The service keeps every setting in `/etc/wildburrow/env`**, readable only by root and the service, those that
+  span lines too. Before, those went in files of their own that any local user could read, password and token hashes
+  among them. Any edit moves them and removes the files, one that changes nothing too, such as
+  `sudo wildburrow service edit --domain=YOUR_DOMAIN`. systemd reads these values from version 249 on.
+- **`httpx` is no longer a server dependency.** The Cloudflare DNS calls go through `requests`, which `acme` brings.
+
+### Fixed
+
+- **A header with a bare CR, LF or NUL is refused** over HTTP/1.1, as HTTP/2 already did. Before, a visitor past a
+  lock could hide a second `X-Wildburrow-User` header in one an app reads as two.
+- **Visitors that go quiet are let go of.** Over HTTP/1.1 after `WILDBURROW_HEADER_TIMEOUT` between requests or in
+  the middle of a body, and over HTTP/2 once nothing is going on the connection for that long. Before, a few hundred
+  idle connections could hold every tunnel's streams. Upgraded connections, long answers and HTTP/2 streams such as
+  gRPC's keep no limit.
+- **A join with a code that isn't an invite costs nothing.** Before, the password was hashed first, so anyone could
+  make the server hash as often as they liked.
+- **An invite can't be used twice at once.** Before, two joins with one code at the same moment both got in.
+- **One value the database can't take no longer stops every later write.** A client sending text with a lone
+  surrogate, or an admin an invite too long to store, left a transaction open, and the record, invites and joins
+  failed until a restart.
+- **A clock set back no longer loses the record.** Each end is written no earlier than its start, where before the
+  whole second's batch was refused.
+- **A user is added only once written.** A write that failed left a user the server listed and the database lacked.
+- **Joining again with the same key under another comment** keeps the key, where it failed.
+- **Certificates keep renewing past one that can't be read**, where that one stopped every renewal for good.
+- **An ACME account registered whose answer was lost is found again**, where every later try failed.
+- **Another app's database file is refused before anything is set in it**, where it was switched to WAL first.
+- **Tunnel streams cut short let go of what they held**: a read no longer loses its data, an open no longer leaves
+  the stream open, and an HTTP/2 request to an app no longer keeps its place for good.
+- **A stream the client closes before answering** no longer logs an error, or sends a second close.
+- **The websocket transport forgets each visitor's address** once its request is routed, where those answered
+  without a websocket stayed.
+- **Text from a server is printed with what a terminal would act on spelled out**, so it can't move the cursor,
+  rewrite what was printed, or set the clipboard.
 
 ## [0.11.0] - 2026-12-14
 

@@ -1407,3 +1407,19 @@ async def test_a_stream_no_app_took_is_a_bad_gateway(http2: bool, caplog: pytest
     assert caplog.messages == [f"could not reach the client for a.example.com: {unreachable}"]
     assert s.watch.answers == [("/", None, 502)]
     assert tunnel.written != []
+
+
+async def test_a_visitor_quiet_with_nothing_going_is_let_go_of() -> None:
+    async def slow(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        # Longer than the visitor may be quiet with nothing going, which a request going doesn't count as.
+        await asyncio.sleep(0.4)
+        writer.write(OK)
+        await writer.drain()
+        await reader.read()
+
+    async with serving(to(App(slow)), wait=0.2) as s:
+        assert (await s.visitor.get()).status == 200
+        # Then nothing is going, and quiet for that long ends the connection.
+        async with asyncio.timeout(TIMEOUT):
+            await s.task

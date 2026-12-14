@@ -566,7 +566,7 @@ async def test_a_stream_relays_the_local_port_over_its_own_connection(monkeypatc
     monkeypatch.setattr(websocket.asyncio, "open_connection", local)
     hold = asyncio.Event()
     control = FakeControl(
-        [welcome(), protocol.encode("status", message="issuing"), protocol.encode("open", id="s1")], hold
+        [welcome(), protocol.encode("status", message="issuing\x1b[2J"), protocol.encode("open", id="s1")], hold
     )
     data = FakeWS([b"ping", protocol.EOF_MARKER])
     connections: list[tuple[str, dict]] = []
@@ -596,7 +596,8 @@ async def test_a_stream_relays_the_local_port_over_its_own_connection(monkeypatc
         ("ws://s/_wildburrow/data/s1", {}),
     ]
     assert data.sent == [b"pong:ping", protocol.EOF_MARKER]
-    assert lines[:3] == ["connected as ci", OLDER, "issuing"]
+    # What a terminal would act on is spelled out, not acted on.
+    assert lines[:3] == ["connected as ci", OLDER, "issuing\\x1b[2J"]
 
 
 def test_hello_reads_the_public_half_and_sign_runs_ssh_keygen(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

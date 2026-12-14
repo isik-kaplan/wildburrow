@@ -105,9 +105,7 @@ def test_install_reads_option_files_into_its_own_copy(root: Path, tmp_path: Path
         cli.main(["service", "install", "--domain-file", str(domain), "--auth-key-authorized-keys-file", str(keys)])
         == 0
     )
-    copy = root / "etc/wildburrow/auth_key_authorized_keys"
-    assert envfile.read(root / "etc/wildburrow/env") == {f"{P}DOMAIN": DOMAIN, f"{KEYS}_FILE": str(copy)}
-    assert copy.read_text() == f"{LAPTOP}\n{PHONE}\n"
+    assert envfile.read(root / "etc/wildburrow/env") == {f"{P}DOMAIN": DOMAIN, KEYS: f"{LAPTOP}\n{PHONE}"}
 
 
 def test_install_reports_an_unreadable_option_file(

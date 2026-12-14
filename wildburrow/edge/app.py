@@ -26,13 +26,11 @@ from h2.exceptions import H2Error
 
 from wildburrow.core.errors import TunnelUnavailable
 from wildburrow.core.types import Destination, Peer, StreamReader, StreamWriter
-from wildburrow.edge.exchange import LINE_END
-from wildburrow.edge.messages import HEAD_END
+from wildburrow.edge.exchange import HEADER_CODING, LINE_END
+from wildburrow.edge.messages import HEAD_END, HOP_BY_HOP
 from wildburrow.streams import CHUNK
 
 log = logging.getLogger(__name__)
-# Headers about an HTTP/1.1 connection, which HTTP/2 refuses.
-HOP_BY_HOP = frozenset({b"connection", b"keep-alive", b"proxy-connection", b"transfer-encoding", b"upgrade"})
 TRAILERS = b"trailers"
 
 type Headers = list[tuple[bytes, bytes]]
@@ -58,7 +56,7 @@ def request_headers(head: bytes) -> Headers:
         name, value = name.strip().lower(), value.strip()
         if name == b"host":
             host = value
-        elif name not in HOP_BY_HOP and (name != b"te" or value == TRAILERS):
+        elif name.decode(HEADER_CODING) not in HOP_BY_HOP and (name != b"te" or value == TRAILERS):
             fields.append((name, value))
     return [(b":method", method), (b":scheme", b"http"), (b":authority", host), (b":path", target), *fields]
 
@@ -188,8 +186,19 @@ class AppConnection:
         stream_id = self._conn.get_next_available_stream_id()
         response = self._responses[stream_id] = Response()
         self._conn.send_headers(stream_id, headers, end_stream=end)
-        await self._flush()
+        try:
+            await self._flush()
+        except BaseException:
+            # Cut short before the caller has the stream to let go of: let go of it here, or it holds a place for good.
+            self._forget(stream_id)
+            raise
         return stream_id, response
+
+    def _forget(self, stream_id: int) -> None:
+        """Lets go of a stream, stopping it if it's still going, which the next flush tells the app."""
+        self._responses.pop(stream_id, None)
+        with contextlib.suppress(H2Error):
+            self._conn.reset_stream(stream_id, ErrorCodes.CANCEL)
 
     async def send(self, stream_id: int, data: bytes) -> None:
         """Sends a request's body as fast as the app lets it."""
@@ -218,9 +227,7 @@ class AppConnection:
 
     async def done(self, stream_id: int) -> None:
         """Lets go of a stream, stopping it if it's still going."""
-        self._responses.pop(stream_id, None)
-        with contextlib.suppress(H2Error):
-            self._conn.reset_stream(stream_id, ErrorCodes.CANCEL)
+        self._forget(stream_id)
         with contextlib.suppress(OSError):
             await self._flush()
 

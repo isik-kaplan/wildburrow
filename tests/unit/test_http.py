@@ -27,6 +27,9 @@ def test_request_host(raw: bytes, host: str) -> None:
     assert parse_request(raw).host == host
 
 
+BARE = "a bare CR, LF or NUL in the request head"
+
+
 @pytest.mark.parametrize(
     ("raw", "reason"),
     [
@@ -43,6 +46,10 @@ def test_request_host(raw: bytes, host: str) -> None:
         (head("GET / HTTP/1.1"), "exactly one Host header is required"),
         (head("GET / HTTP/1.1", "Host: a", "HOST: b"), "exactly one Host header is required"),
         (head("GET / HTTP/1.1", "Host: a:x"), "malformed Host port"),
+        (head("GET / HTTP/1.1", "Host: a", "Foo: bar\nX-Wildburrow-User: admin"), BARE),
+        (head("GET / HTTP/1.1", "Host: a", "X: a\rTransfer-Encoding: chunked"), BARE),
+        (head("GET / HTTP/1.1", "Host: a", "X: a\0b"), BARE),
+        (head("GET /\n HTTP/1.1", "Host: a"), BARE),
     ],
 )
 def test_bad_requests(raw: bytes, reason: str) -> None:

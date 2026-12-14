@@ -137,11 +137,16 @@ def connect(path: str) -> sqlite3.Connection:
     # Made and only ever used on the database's own thread.
     connection = sqlite3.connect(path, isolation_level=None)
     try:
+        application = _one(connection, APPLICATION)
+        made = _one(connection, TABLES) == 0 and application == 0
+        if not made and application != APPLICATION_ID:
+            # Refused before anything is set, as WAL stays with a file: another app's is left as it was.
+            connection.close()
+            raise DatabaseError(f"{path} isn't a wildburrow database")
         # Only takes on an empty file, so before WAL writes anything.
         connection.execute(AUTO_VACUUM)
         for pragma in PRAGMAS:
             connection.execute(pragma)
-        made = _one(connection, TABLES) == 0 and _one(connection, APPLICATION) == 0
     except sqlite3.DatabaseError as exc:
         connection.close()
         raise DatabaseError(f"{path} can't be opened as a database: {exc}") from None
@@ -149,9 +154,6 @@ def connect(path: str) -> sqlite3.Connection:
         connection.executescript(
             f"BEGIN; {SCHEMA}; PRAGMA application_id = {APPLICATION_ID}; {USER_VERSION} = 1; COMMIT;"
         )
-    elif _one(connection, APPLICATION) != APPLICATION_ID:
-        connection.close()
-        raise DatabaseError(f"{path} isn't a wildburrow database")
     elif (version := _one(connection, USER_VERSION)) > VERSION:
         connection.close()
         raise DatabaseError(f"{path} was written by a newer wildburrow (schema {version}; this one knows {VERSION})")
@@ -259,7 +261,8 @@ class Database:
             await asyncio.sleep(BATCH_SECONDS)
             try:
                 await self.flush()
-            except sqlite3.Error as exc:
+            except Exception as exc:
+                # A value sqlite can't take, like text with a lone surrogate, fails too; the next batch goes on.
                 log.warning("could not write to the database: %s", exc)
 
     async def _purges(self, every: int) -> None:
@@ -308,7 +311,8 @@ def _apply(connection: sqlite3.Connection, batch: Iterable[tuple[str, tuple[Any,
     try:
         for sql, params in batch:
             connection.execute(sql, params)
-    except sqlite3.Error:
+    except BaseException:
+        # Whatever stopped the batch, the transaction ends with it, or every later one fails to begin.
         connection.execute(ROLLBACK)
         raise
     connection.execute(COMMIT)

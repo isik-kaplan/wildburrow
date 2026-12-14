@@ -29,7 +29,8 @@ wildburrow service uninstall --yes --purge
 
 - Unless told otherwise, the service lets in the keys in your `~/.ssh/authorized_keys`, copied when you install or
   edit.
-- Its settings live in `/etc/wildburrow`, readable only by root and the service.
+- Its settings live in `/etc/wildburrow/env`, readable only by root and the service; values that span lines, like
+  keys, are in it too. systemd reads them there from version 249 (Ubuntu 22.04, Debian 12) on.
 - On Linux, an install under a home directory, which is where `uv tool install` puts it, runs as its owner with that
   home read-only; one outside any home, like `/opt`, runs as a throwaway user that systemd makes up. Either way it can
   bind ports 80 and 443 and nothing more. On macOS it runs as the install's owner, which macOS lets bind those ports.

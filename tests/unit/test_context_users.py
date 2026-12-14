@@ -210,3 +210,12 @@ async def test_users_are_listed_with_every_login_and_which_the_settings_make_adm
         "tom": (["token"], ["token"], False),
         "una": (["token"], [], False),
     }
+
+
+async def test_a_join_without_a_real_invite_hashes_nothing(ctx: ServerContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    def hash_(*args: Any) -> str:
+        raise AssertionError("hashed for a code that isn't an invite")
+
+    monkeypatch.setattr(PasswordHasher, "hash", hash_)
+    answer = await ctx.join({"code": "wbi_wrong", "password": "x"}, "websocket", PEER)
+    assert answer == {"error": "that invite can't be used: it was used, ended or ran out"}

@@ -8,19 +8,13 @@ from hypothesis import strategies as st
 from wildburrow import envfile
 
 keys = st.from_regex(r"[A-Z_][A-Z0-9_]{0,20}", fullmatch=True)
-LINE_BREAKS = "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 values = st.text(st.characters(exclude_categories=["Cs"]))
 
 
 @given(st.dictionaries(keys, values))
-def test_values_read_back_unchanged_or_are_refused(settings: dict[str, str]) -> None:
-    single = {key: value for key, value in settings.items() if not any(char in LINE_BREAKS for char in value)}
-    text = "".join(f"{key}={envfile.quote(value)}\n" for key, value in single.items())
-    assert envfile.parse(text) == single
-    for value in settings.values():
-        if value not in single.values():
-            with pytest.raises(ValueError, match=r"^an environment file value can't span lines$"):
-                envfile.quote(value)
+def test_values_read_back_unchanged(settings: dict[str, str]) -> None:
+    text = "".join(f"{key}={envfile.quote(value)}\n" for key, value in settings.items())
+    assert envfile.parse(text) == settings
 
 
 @pytest.mark.parametrize(
@@ -37,21 +31,27 @@ def test_quoting_escapes_what_systemd_unescapes(value: str, quoted: str) -> None
     assert envfile.quote(value) == quoted
 
 
-@pytest.mark.parametrize("value", ["one\ntwo", "a\rb", "x\u2028", "\n"])
-def test_values_cannot_span_lines(value: str) -> None:
-    with pytest.raises(ValueError, match=r"^an environment file value can't span lines$"):
-        envfile.quote(value)
+@pytest.mark.parametrize(
+    "value",
+    ["one\ntwo", "a\rb", "x\u2028", "\n", "end\\\n", 'quote"\nnext', "a\r\nb\r\n", "\\", "\\\\\n", "\x0c\n\x0c"],
+)
+def test_a_value_can_span_lines(value: str) -> None:
+    assert envfile.parse(f"A={envfile.quote(value)}\nB=after\n") == {"A": value, "B": "after"}
+
+
+def test_a_quote_that_never_ends_is_refused() -> None:
+    with pytest.raises(envfile.EnvFileError, match=r"^line 2: a quote that never ends$"):
+        envfile.parse('A=1\nB="open\nC=2\n')
 
 
 def test_parse_reads_bare_and_quoted_values() -> None:
-    text = '# comment\n\n  A = spaced  \nB="quoted \\"x\\""\nC=\nD="\nE=a=b\nF="lone \\x"\n'
-    assert envfile.parse(text) == {"A": "spaced", "B": 'quoted "x"', "C": "", "D": '"', "E": "a=b", "F": "lone x"}
+    text = '# comment\n\n  A = spaced  \r\nB="quoted \\"x\\""\nC=\nE=a=b\nF="lone \\x"\nG=shut"\n'
+    assert envfile.parse(text) == {"A": "spaced", "B": 'quoted "x"', "C": "", "E": "a=b", "F": "lone x", "G": 'shut"'}
 
 
 @pytest.mark.parametrize(
     ("raw", "value"),
     [
-        ('"open', '"open'),
         ('shut"', 'shut"'),
         ('"\\$HOME"', "$HOME"),
         ('"a\\\\b"', "a\\b"),
@@ -100,3 +100,7 @@ def test_read_names_the_file(tmp_path: Path) -> None:
         envfile.read(path)
     with pytest.raises(envfile.EnvFileError, match=r"No such file or directory"):
         envfile.read(tmp_path / "missing")
+
+
+def test_a_quoted_value_ends_at_its_quote_whatever_follows_it() -> None:
+    assert envfile.parse('A="x" \t\nB=1\n') == {"A": "x", "B": "1"}

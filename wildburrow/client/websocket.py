@@ -81,11 +81,11 @@ def hello(config: ClientConfig, ask: Callable[[str], str]) -> dict[str, str]:
 async def login(control: ClientConnection, config: ClientConfig, greeting: dict[str, str]) -> dict[str, Any]:
     """Logs in on `control` and returns the server's welcome, naming the identity it knows this client by."""
     await control.send(protocol.encode("hello", **greeting, **CLIENT))
-    first = protocol.decode(await control.recv())
+    first = protocol.heard(await control.recv())
     if first["type"] == "challenge":
         signature = sign(identity_file(config.identity), str(first["namespace"]), str(first["message"]).encode())
         await control.send(protocol.encode("signature", signature=signature))
-        first = protocol.decode(await control.recv())
+        first = protocol.heard(await control.recv())
     return first
 
 
@@ -143,7 +143,7 @@ async def converse[T](
             async def exchange(request: str, answer: str, **fields: Any) -> dict[str, Any]:
                 await control.send(protocol.encode(request, **fields))
                 async for raw in control:
-                    if (message := protocol.decode(raw))["type"] == answer:
+                    if (message := protocol.heard(raw))["type"] == answer:
                         return message
                 raise ClientError("the server closed the connection without answering")
 
@@ -304,7 +304,7 @@ async def join(config: ClientConfig, request: dict[str, Any], connector: Callabl
     try:
         async with (connector or connect)(f"{websocket_base(config)}{protocol.CONNECT_PATH}") as control:
             await control.send(protocol.encode(protocol.JOIN, **request))
-            answer = protocol.decode(await control.recv())
+            answer = protocol.heard(await control.recv())
     except ConnectionClosed as exc:
         if exc.rcvd is not None and exc.rcvd.code == protocol.CLOSE_PROTOCOL_ERROR:
             needed = protocol.SINCE[protocol.USERS]
@@ -478,7 +478,7 @@ class Client:
             if isinstance(raw, bytes) and mux is not None:
                 mux.feed(raw)
                 continue
-            message = protocol.decode(raw)
+            message = protocol.heard(raw)
             match message["type"]:
                 case "status":
                     self._out(str(message["message"]))

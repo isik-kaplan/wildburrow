@@ -166,7 +166,7 @@ class Edge:
         tag = not self._ctx.indexed(routed.tunnel)
         exchange = Exchange(
             (reader, writer), upstream, limit=self._max_header_bytes, tag=tag, admit=admit, refuse=response,
-            watch=watch,
+            watch=watch, quiet=self._header_timeout,
         )  # fmt: skip
         watch.request = None
         await exchange.run(routed.head, request, routed.entry)

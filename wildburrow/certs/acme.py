@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Protocol
 
 import josepy
-from acme import challenges, client, messages
+from acme import challenges, client, errors, messages
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -78,7 +78,12 @@ class ACMEIssuer:
             net.account = messages.RegistrationResource.json_loads(account.read_text())
         else:
             registration = messages.NewRegistration.from_data(email=self._email or None, terms_of_service_agreed=True)
-            account.write_text(acme.new_account(registration).json_dumps())
+            try:
+                resource = acme.new_account(registration)
+            except errors.ConflictError:
+                # The key registered before, and the answer never made it here: the CA still knows its account.
+                resource = acme.query_registration(messages.RegistrationResource(body=messages.Registration()))
+            account.write_text(resource.json_dumps())
         return acme, jwk
 
     async def issue(self, domains: Sequence[str]) -> tuple[bytes, bytes]:
