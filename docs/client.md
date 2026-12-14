@@ -73,6 +73,11 @@ Over websocket, every visitor's requests travel inside the one connection the cl
 over ssh, so a new request goes at once instead of after a new TLS connection. A server before 0.11.0 gets a websocket
 for each request instead, as older clients give every server.
 
+A client and server of different releases still work together: each uses only what both know. When one side is
+missing features the other has, the client prints a `note:` naming the release to upgrade to. It names the client
+when the client is older (from a 0.11.0 server, which tells any older client) and the server when the server is
+older (from a 0.11.0 client).
+
 `--lock alice:pw`, `--lock-guest`, `--link` or `--links 3` locks the tunnel: visitors log in on a page the server serves, with a password or a
 one-time link, before anything reaches your app. See [locks.md](locks.md).
 

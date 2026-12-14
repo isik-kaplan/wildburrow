@@ -6,7 +6,6 @@ import signal
 import subprocess
 import sys
 from collections.abc import Awaitable, Callable, Sequence
-from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +28,7 @@ FATAL_CLOSE_CODES = {protocol.CLOSE_PROTOCOL_ERROR, protocol.CLOSE_AUTH_FAILED}
 
 
 # Told to the server in every hello, for its record; a server before 0.5.0 ignores it.
-CLIENT = {"version": version("wildburrow"), "platform": platform.platform(terse=True)}
+CLIENT = {"version": protocol.VERSION, "platform": platform.platform(terse=True)}
 
 
 class ClientError(Exception):
@@ -93,6 +92,21 @@ async def login(control: ClientConnection, config: ClientConfig, greeting: dict[
 def needs(config: ClientConfig, welcome: dict[str, Any], feature: str) -> None:
     if feature not in welcome.get("features", ()):
         raise ClientError(f"{config.server} runs an older wildburrow; this needs {protocol.SINCE[feature]} or later")
+
+
+def older_server(config: ClientConfig, welcome: dict[str, Any]) -> str | None:
+    """What to say of a server without every feature this client knows, which it then goes without."""
+    features = welcome.get("features", ())
+    missing = [since for feature, since in protocol.SINCE.items() if feature not in features]
+    if not missing:
+        return None
+    # A server tells its release from 0.11.0.
+    told = f"wildburrow {welcome['version']}" if "version" in welcome else "an older wildburrow"
+    needed = max(missing, key=protocol.release)
+    return (
+        f"note: {config.server} runs {told} and this client {protocol.VERSION}; "
+        f"upgrade the server to {needed} or later for everything this client offers"
+    )
 
 
 async def ask_server(
@@ -416,6 +430,8 @@ class Client:
         if self._http is Http.HTTP2:
             needs(self._config, welcome, protocol.HTTP2)
         self._out(f"connected as {welcome['identity']}")
+        if note := older_server(self._config, welcome):
+            self._out(note)
         self._connected = True
         self._backoff.reset()
         asked = {} if self._lock is None else {protocol.LOCK: self._lock.spec()}

@@ -285,7 +285,7 @@ async def test_bad_messages_after_login_close_the_session(
 ) -> None:
     running = await start_server(**ws_env)
     async with await raw_control(running) as ws:
-        await ws.send(protocol.encode("hello", method="token", token=TOKEN))
+        await ws.send(protocol.encode("hello", version=protocol.VERSION, method="token", token=TOKEN))
         assert protocol.decode(await ws.recv())["type"] == "welcome"
         await ws.send(protocol.encode("bind", name="raw"))
         assert protocol.decode(await ws.recv())["type"] == "bound"
@@ -300,7 +300,7 @@ async def test_bad_messages_after_login_close_the_session(
 async def test_the_app_message_says_whether_the_tunnel_speaks_http2(start_server: StartServer, ws_env) -> None:
     running = await start_server(**ws_env)
     async with await raw_control(running) as ws:
-        await ws.send(protocol.encode("hello", method="token", token=TOKEN))
+        await ws.send(protocol.encode("hello", version=protocol.VERSION, method="token", token=TOKEN))
         assert protocol.decode(await ws.recv())["type"] == "welcome"
         await ws.send(protocol.encode("bind", name="raw"))
         assert protocol.decode(await ws.recv())["type"] == "bound"
@@ -353,7 +353,7 @@ async def test_client_that_never_opens_the_stream(
     caplog.set_level(logging.INFO)
     running = await start_server(**ws_env, WILDBURROW_WEBSOCKET_OPEN_TIMEOUT="1")
     async with await raw_control(running) as ws:
-        await ws.send(protocol.encode("hello", method="token", token=TOKEN))
+        await ws.send(protocol.encode("hello", version=protocol.VERSION, method="token", token=TOKEN))
         await ws.recv()
         await ws.send(protocol.encode("bind", name="lazy"))
         await ws.recv()
@@ -376,7 +376,7 @@ async def test_messages_over_the_limit_are_refused(start_server: StartServer, ws
 
 async def direct_login(port: int, host: str) -> tuple[object, object]:
     async with connect(f"ws://{host}:{port}{protocol.CONNECT_PATH}", proxy=None) as ws:
-        await ws.send(protocol.encode("hello", method="token", token="wb_wrong"))
+        await ws.send(protocol.encode("hello", version=protocol.VERSION, method="token", token="wb_wrong"))
         await asyncio.wait_for(ws.wait_closed(), TIMEOUT)
         return ws.close_code, ws.close_reason
 
@@ -397,11 +397,12 @@ async def test_the_transport_takes_direct_connections(
         caplog.record_tuples
     )
     async with await raw_control(running) as ws:
-        await ws.send(protocol.encode("hello", method="token", token=TOKEN))
+        await ws.send(protocol.encode("hello", version=protocol.VERSION, method="token", token=TOKEN))
         assert protocol.decode(await ws.recv()) == {
             "type": "welcome",
             "identity": "ci",
             "features": FEATURES,
+            "version": protocol.VERSION,
             "name": "wildburrow",
         }
 
@@ -527,7 +528,7 @@ async def test_disconnect_during_login_and_unknown_messages(start_server: StartS
     ws = await raw_control(running)
     await ws.close()
     async with await raw_control(running) as ws:
-        await ws.send(protocol.encode("hello", method="token", token=TOKEN))
+        await ws.send(protocol.encode("hello", version=protocol.VERSION, method="token", token=TOKEN))
         await ws.recv()
         await ws.send(protocol.encode("from-the-future"))
         await ws.send(protocol.encode("bind", name="still-works"))
@@ -552,7 +553,7 @@ async def proxied(running: Running, header: bytes, path: str = protocol.CONNECT_
 async def test_proxy_protocol_carries_the_visitor_address(start_server: StartServer, ws_env) -> None:
     running = await start_server(**ws_env, WILDBURROW_HTTP_PROXY_PROTOCOL="true")
     async with await proxied(running, b"PROXY TCP4 203.0.113.9 10.0.0.1 51000 80\r\n") as ws:
-        await ws.send(protocol.encode("hello", method="token", token=TOKEN))
+        await ws.send(protocol.encode("hello", version=protocol.VERSION, method="token", token=TOKEN))
         await ws.recv()
         await ws.send(protocol.encode("bind", name="app"))
         await ws.recv()
@@ -596,7 +597,8 @@ async def test_password_blocking_follows_the_proxied_address(start_server: Start
 
 async def key_challenge(running: Running, credentials: Credentials) -> tuple[object, str]:
     ws = await raw_control(running)
-    await ws.send(protocol.encode("hello", method="key", username="tester", public_key=credentials.public_key.strip()))
+    hello = {"method": "key", "username": "tester", "public_key": credentials.public_key.strip()}
+    await ws.send(protocol.encode("hello", version=protocol.VERSION, **hello))
     challenge = protocol.decode(await ws.recv())
     assert challenge["namespace"] == protocol.SIGNATURE_NAMESPACE
     return ws, str(challenge["message"])
@@ -621,6 +623,7 @@ async def test_key_logins_answer_a_fresh_challenge_for_this_server(
         "type": "welcome",
         "identity": "laptop",
         "features": FEATURES,
+        "version": protocol.VERSION,
         "name": "wildburrow",
     }
     await first.close()
@@ -636,11 +639,12 @@ async def test_key_logins_answer_a_fresh_challenge_for_this_server(
 async def test_logins_are_welcomed_by_name(start_server: StartServer, ws_env, hello: dict, identity: str) -> None:
     running = await start_server(**ws_env)
     async with await raw_control(running) as ws:
-        await ws.send(protocol.encode("hello", **hello))
+        await ws.send(protocol.encode("hello", version=protocol.VERSION, **hello))
         assert protocol.decode(await ws.recv()) == {
             "type": "welcome",
             "identity": identity,
             "features": FEATURES,
+            "version": protocol.VERSION,
             "name": "wildburrow",
         }
 
@@ -658,7 +662,7 @@ async def test_binds_are_answered_in_full(start_server: StartServer, ws_env, cap
     caplog.set_level(logging.INFO)
     running = await start_server(**ws_env)
     async with await raw_control(running) as ws:
-        await ws.send(protocol.encode("hello", method="token", token=TOKEN))
+        await ws.send(protocol.encode("hello", version=protocol.VERSION, method="token", token=TOKEN))
         await ws.recv()
         # The form a 0.1 client sends, one name per message.
         await ws.send(protocol.encode("bind", name="*.*.foo"))
@@ -676,7 +680,7 @@ async def test_failed_logins_are_logged(start_server: StartServer, ws_env, caplo
     caplog.set_level(logging.INFO)
     running = await start_server(**ws_env)
     async with await raw_control(running) as ws:
-        await ws.send(protocol.encode("hello", method="token", token="wb_wrong"))
+        await ws.send(protocol.encode("hello", version=protocol.VERSION, method="token", token="wb_wrong"))
         await asyncio.wait_for(ws.wait_closed(), TIMEOUT)
     assert ("wildburrow.transports.websocket", logging.INFO, "websocket login failed from 127.0.0.1") in (
         caplog.record_tuples
@@ -698,7 +702,7 @@ async def test_protocol_errors_after_login_name_the_problem(
 ) -> None:
     running = await start_server(**ws_env)
     async with await raw_control(running) as ws:
-        await ws.send(protocol.encode("hello", method="token", token=TOKEN))
+        await ws.send(protocol.encode("hello", version=protocol.VERSION, method="token", token=TOKEN))
         await ws.recv()
         await ws.send(message)
         await asyncio.wait_for(ws.wait_closed(), TIMEOUT)
@@ -711,7 +715,7 @@ async def test_an_unreachable_local_port_is_reported(
     caplog.set_level(logging.INFO)
     running = await start_server(**ws_env)
     async with await raw_control(running) as ws:
-        await ws.send(protocol.encode("hello", method="token", token=TOKEN))
+        await ws.send(protocol.encode("hello", version=protocol.VERSION, method="token", token=TOKEN))
         await ws.recv()
         await ws.send(protocol.encode("bind", name="gone"))
         await ws.recv()
@@ -887,7 +891,7 @@ ANSWER = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 
 
 async def logged_in(ws: object, **bind: object) -> dict:
-    await ws.send(protocol.encode("hello", method="token", token=TOKEN))
+    await ws.send(protocol.encode("hello", version=protocol.VERSION, method="token", token=TOKEN))
     welcome = protocol.decode(await ws.recv())
     await ws.send(protocol.encode("bind", names=["raw"], **bind))
     assert protocol.decode(await ws.recv())["type"] == "bound"
@@ -1008,3 +1012,19 @@ async def test_a_client_that_leaves_while_a_stream_opens_is_bad_gateway(
     assert (await visiting)[0] == 502
     message = f"could not reach the client for raw.{DOMAIN}: the client went away"
     assert ("wildburrow.edge.exchange", logging.INFO, message) in caplog.record_tuples
+
+
+@pytest.mark.parametrize(
+    ("hello", "told"),
+    [({}, "an older wildburrow"), ({"version": "0.10.2"}, "wildburrow 0.10.2"), ({"version": "x"}, "wildburrow x")],
+)
+async def test_an_older_client_is_told_to_upgrade(start_server: StartServer, ws_env, hello: dict, told: str) -> None:
+    running = await start_server(**ws_env)
+    async with await raw_control(running) as ws:
+        await ws.send(protocol.encode("hello", method="token", token=TOKEN, **hello))
+        assert protocol.decode(await ws.recv())["version"] == protocol.VERSION
+        assert protocol.decode(await ws.recv()) == {
+            "type": "status",
+            "message": f"note: this client runs {told} and the server {protocol.VERSION}; "
+            f"upgrade the client to {protocol.lacking(hello.get('version'))} or later for everything the server offers",
+        }

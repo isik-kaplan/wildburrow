@@ -47,6 +47,14 @@ NONCE_BYTES = 32
 STREAM_ID_BYTES = 24
 
 
+def older_client(known: str | None, needed: str) -> str:
+    told = f"wildburrow {known}" if known is not None else "an older wildburrow"
+    return (
+        f"note: this client runs {told} and the server {protocol.VERSION}; "
+        f"upgrade the client to {needed} or later for everything the server offers"
+    )
+
+
 class Joined(Exception):
     """The connection set up an invite's login instead of logging in, and is done."""
 
@@ -215,7 +223,11 @@ class WebSocketTransport:
             await connection.close(protocol.CLOSE_AUTH_FAILED, "authentication failed")
             return
         outbox = _Outbox(connection)
-        outbox.put("welcome", identity=identity.name, features=list(protocol.SINCE), name=self._ctx.name)
+        features = list(protocol.SINCE)
+        outbox.put("welcome", identity=identity.name, features=features, name=self._ctx.name, version=protocol.VERSION)
+        if (needed := protocol.lacking(client.get("version"))) is not None:
+            # Every client prints a status, so one too old to know of this still shows it.
+            outbox.put("status", message=older_client(client.get("version"), needed))
         session = self._ctx.open_session(
             identity, "websocket", peer, lambda reason: self._end(connection, reason), client
         )

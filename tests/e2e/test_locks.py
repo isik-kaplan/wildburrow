@@ -551,7 +551,7 @@ async def test_a_refused_locked_bind_leaves_the_connection_free_to_lock_again(
     running = await start_server(**env)
     spec = LockRequest({"alice": "wonderland"}).spec()
     async with await raw_control(running) as ws:
-        await ws.send(protocol.encode("hello", method="token", token=TOKEN))
+        await ws.send(protocol.encode("hello", version=protocol.VERSION, method="token", token=TOKEN))
         assert protocol.decode(await ws.recv())["type"] == "welcome"
         await ws.send(protocol.encode("bind", names=["-bad"], lock=spec))
         assert protocol.decode(await ws.recv())["type"] == "rejected"

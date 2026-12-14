@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+from importlib.metadata import version
 from typing import Any
 
 from websockets.asyncio.connection import Connection
@@ -38,6 +39,8 @@ SINCE = {
     SESSIONS: "0.3.0", LOCK: "0.4.0", INDEX: "0.5.0", DENY: "0.5.0", USERS: "0.6.0", TOKENS: "0.8.0", HTTP2: "0.10.0",
     MUX: "0.11.0",
 }  # fmt: skip
+# This wildburrow's release, which a server tells in its welcome from 0.11.0 and a client in its hello from 0.5.0.
+VERSION = version("wildburrow")
 # Sent instead of a hello, by someone setting up the login an invite is for; answered, then closed.
 JOIN = "join"
 CLOSE_PROTOCOL_ERROR = 4400
@@ -48,6 +51,22 @@ CLOSE_ENDED = 4410
 
 def challenge_message(domain: str, nonce: str) -> bytes:
     return f"wildburrow-login:{domain}:{nonce}".encode()
+
+
+def release(text: str) -> tuple[int, ...]:
+    """The numbers a release such as 0.11.0 starts with, to compare; none for a text without any."""
+    found = re.match(r"\d+(\.\d+)*", text)
+    return tuple(int(part) for part in found.group().split(".")) if found else ()
+
+
+def lacking(known: object) -> str | None:
+    """The newest release whose features a peer of release `known` lacks, or None when it has them all.
+
+    A peer that tells no release is older than any feature.
+    """
+    have = release(known) if isinstance(known, str) else ()
+    later = [since for since in SINCE.values() if release(since) > have]
+    return max(later, key=release, default=None)
 
 
 def encode(kind: str, **fields: Any) -> str:

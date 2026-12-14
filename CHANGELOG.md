@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **A note when the client or server needs an upgrade.** Over websocket, the client prints which side is behind and
+  the release that brings what it lacks, instead of quietly going without. A 0.11.0 server tells clients of any older
+  release too.
+
 ### Changed
 
 - **Requests over websocket share the client's connection.** Every visitor's request goes inside the websocket the

@@ -148,8 +148,39 @@ async def run_client(*controls: FakeControl | Exception, port: int = 9) -> tuple
     return await client(port, lines, fake_connector(*controls)).run(), lines
 
 
+# A welcome without features, as from a server before 0.3.0, which the client notes.
 def welcome() -> str:
     return protocol.encode("welcome", identity="ci")
+
+
+NEWEST = max(protocol.SINCE.values(), key=protocol.release)
+OLDER = (
+    f"note: s runs an older wildburrow and this client {protocol.VERSION}; "
+    f"upgrade the server to {NEWEST} or later for everything this client offers"
+)
+
+
+@pytest.mark.parametrize(
+    ("features", "told", "note"),
+    [
+        (list(protocol.SINCE), {"version": "0.12.0"}, None),
+        ([f for f in protocol.SINCE if f != protocol.MUX], {"version": "0.10.2"}, ("wildburrow 0.10.2", "0.11.0")),
+        ([protocol.SESSIONS], {}, ("an older wildburrow", NEWEST)),
+    ],
+)
+async def test_a_server_without_every_feature_is_noted(features: list, told: dict, note: tuple | None) -> None:
+    greeting = protocol.encode("welcome", identity="ci", features=features, **told)
+    control = FakeControl([greeting, protocol.encode("bound", name="app", url="u")])
+    _, lines = await run_client(control)
+    expected = (
+        []
+        if note is None
+        else [
+            f"note: s runs {note[0]} and this client {protocol.VERSION}; "
+            f"upgrade the server to {note[1]} or later for everything this client offers"
+        ]
+    )
+    assert lines[: len(expected) + 2] == ["connected as ci", *expected, "ready: u"]
 
 
 async def test_unknown_messages_are_ignored_and_a_closed_session_reconnects() -> None:
@@ -158,6 +189,7 @@ async def test_unknown_messages_are_ignored_and_a_closed_session_reconnects() ->
         1,
         [
             "connected as ci",
+            OLDER,
             "ready: u",
             "connection lost: the server closed the connection; retrying in 0s",
             "error: authentication failed",
@@ -171,7 +203,7 @@ async def test_unknown_messages_are_ignored_and_a_closed_session_reconnects() ->
 
 async def test_rejections_end_the_client() -> None:
     control = FakeControl([welcome(), protocol.encode("rejected", reason="app is already bound by bob")])
-    assert await run_client(control) == (1, ["connected as ci", "rejected: app is already bound by bob"])
+    assert await run_client(control) == (1, ["connected as ci", OLDER, "rejected: app is already bound by bob"])
 
 
 async def test_local_port_failures_are_reported(unused_tcp_port: int) -> None:
@@ -276,7 +308,7 @@ async def test_a_session_the_server_ends_is_not_retried(reason: str) -> None:
         async def __anext__(self) -> str:
             raise ConnectionClosedError(Close(protocol.CLOSE_ENDED, reason), None)
 
-    assert await run_client(Ended([welcome()]), FakeControl([])) == (1, ["connected as ci", f"closed: {reason}"])
+    assert await run_client(Ended([welcome()]), FakeControl([])) == (1, ["connected as ci", OLDER, f"closed: {reason}"])
 
 
 async def test_backoff_grows_until_a_login_succeeds() -> None:
@@ -288,6 +320,7 @@ async def test_backoff_grows_until_a_login_succeeds() -> None:
         "could not connect to ws://s: a; retrying in 0.001s",
         "could not connect to ws://s: b; retrying in 0.002s",
         "connected as ci",
+        OLDER,
         "connection lost: the server closed the connection; retrying in 0.001s",
         "connection lost: c; retrying in 0.002s",
         "error: authentication failed",
@@ -376,7 +409,7 @@ def test_a_signal_closes_the_session_and_says_why(sig: signal.Signals) -> None:
         return await task
 
     assert asyncio.run(go()) == 128 + sig
-    assert lines == ["connected as ci", closing(sig, again=False)]
+    assert lines == ["connected as ci", OLDER, closing(sig, again=False)]
     assert control.left
     assert asked == [before]
 
@@ -405,7 +438,7 @@ def test_run_says_why_a_signal_closed_the_tunnel(
     )
     config = ClientConfig("s", auth="token", token="t", url="http://s")
     assert websocket.run(config, 9, ["app"], "127.0.0.1") == 143
-    assert capsys.readouterr().err == "connected as ci\nterminated: closing the tunnel\nquitting now\n"
+    assert capsys.readouterr().err == f"connected as ci\n{OLDER}\nterminated: closing the tunnel\nquitting now\n"
     assert control.left
 
 
@@ -563,7 +596,7 @@ async def test_a_stream_relays_the_local_port_over_its_own_connection(monkeypatc
         ("ws://s/_wildburrow/data/s1", {}),
     ]
     assert data.sent == [b"pong:ping", protocol.EOF_MARKER]
-    assert lines[:2] == ["connected as ci", "issuing"]
+    assert lines[:3] == ["connected as ci", OLDER, "issuing"]
 
 
 def test_hello_reads_the_public_half_and_sign_runs_ssh_keygen(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -776,7 +809,7 @@ async def test_a_locked_tunnel_keeps_what_the_server_says() -> None:
             "mint": [{"label": "l", "expires": None}], "settings": {},
         },
     }  # fmt: skip
-    assert lines[:5] == ["connected as ci", "ready: u", "locked:", "  alice  password: x", "  l      http://l"]
+    assert lines[:6] == ["connected as ci", OLDER, "ready: u", "locked:", "  alice  password: x", "  l      http://l"]
     assert (lock.state, lock.mint) == (later, [])
 
 
@@ -980,7 +1013,7 @@ async def test_asking_for_http2_tells_the_server_without_checking() -> None:
     )  # fmt: skip
     await client.run()
     assert control.sent[1:] == [{"type": "bind", "names": ["app"]}, {"type": "app", "http2": True}]
-    assert lines == ["connected as ci", "error: connection lost: the server closed the connection"]
+    assert lines == ["connected as ci", OLDER, "error: connection lost: the server closed the connection"]
 
 
 async def checked(
@@ -1030,14 +1063,14 @@ async def serving_http1() -> AsyncIterator[int]:
 
 async def test_an_app_found_to_speak_http2_is_spoken_to_in_it() -> None:
     lines, sent = await checked(H2App(), protocol.HTTP2)
-    port = int(lines[1].split(" ")[0].rsplit(":", 1)[1])
-    assert lines[1] == f"127.0.0.1:{port} speaks HTTP/2, which the server speaks to it"
+    port = int(lines[2].split(" ")[0].rsplit(":", 1)[1])
+    assert lines[2] == f"127.0.0.1:{port} speaks HTTP/2, which the server speaks to it"
     assert sent == [{"type": "app", "http2": True}]
 
 
 async def test_an_app_found_to_speak_http1_is_left_to_it() -> None:
     lines, sent = await checked(None, protocol.HTTP2)
-    assert " speaks HTTP/1.1 (checked with a request for /wildburrow-http2-check" in lines[1]
+    assert " speaks HTTP/1.1 (checked with a request for /wildburrow-http2-check" in lines[2]
     assert sent == []
 
 
@@ -1130,7 +1163,7 @@ async def test_the_check_looks_at_the_local_port_as_often_as_asked(monkeypatch: 
 
     monkeypatch.setattr(websocket, "listening", check)
     lines, _ = await checked(None, protocol.HTTP2)
-    port = int(lines[1].split(" ")[0].rsplit(":", 1)[1])
+    port = int(lines[2].split(" ")[0].rsplit(":", 1)[1])
     assert asked == [
         ("127.0.0.1", port, 0.5, "/wildburrow-http2-check", "wildburrow (checking whether this app speaks HTTP/2)")
     ]
@@ -1221,7 +1254,7 @@ async def test_the_check_goes_by_the_servers_name_unless_given_a_path(
     hold.set()
     await task
     assert asked == [(path, user_agent)]
-    assert lines[1] == (
+    assert lines[2] == (
         f"127.0.0.1:9 speaks HTTP/1.1 (checked with a request for {path}, which --http 1 skips; "
         "--http 2 if it speaks HTTP/2 but turns down upgrades)"
     )
