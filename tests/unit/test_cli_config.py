@@ -5,12 +5,13 @@ from pathlib import Path
 
 import pytest
 
+from tests.logins import read_config, write_config
 from tests.unit import test_cli_locks as locks
 from tests.unit.conftest import ENTER, Typist
 from tests.unit.test_cli_locks import Connected, run
 from wildburrow import cli
 from wildburrow.cli import saved
-from wildburrow.client.config import ClientConfig, config_path, read_config, read_toml, write_config, write_toml
+from wildburrow.client.config import ClientConfig, config_path, read_toml, write_toml
 
 home = locks.home
 quiet_env = locks.quiet_env
@@ -36,19 +37,22 @@ def test_config_lists_every_setting_and_where_it_comes_from(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_config(config_path(), ClientConfig("s.example.com", token="secret"))
-    write_toml(config_path(), {**read_toml(config_path()), "lock_path": "/in"})
+    assert cli.main(["config", "set", "lock_path", "/in"]) == 0
+    assert cli.main(["config", "set", "retry_max", "5", "--login", "s"]) == 0
+    capsys.readouterr()
     monkeypatch.setenv("WILDBURROW_CLIENT_LOCAL_HOST", "127.0.0.2")
     assert cli.main(["config"]) == 0
     listed = rows(capsys.readouterr().out)
     assert set(listed) == set(saved.SAVED)
-    assert listed["server"] == ("s.example.com", "config.toml")
-    assert listed["token"] == ("(set)", "config.toml")
-    assert listed["lock_path"] == ("/in", "config.toml")
+    assert listed["server"] == ("s.example.com", "login s")
+    assert listed["token"] == ("(set)", "login s")
+    assert listed["retry_max"] == ("5.0", "login s")
+    assert listed["lock_path"] == ("/in", "settings")
     assert listed["local_host"] == ("127.0.0.2", "WILDBURROW_CLIENT_LOCAL_HOST")
     assert listed["lock_cookie"] == ("the server's", "default")
-    assert listed["url"] == ("-", "config.toml")
+    assert listed["url"] == ("-", "default")
     assert listed["lock_page"] == ("the server's", "default")
-    assert listed["reconnect"] == ("true", "config.toml")
+    assert listed["reconnect"] == ("on", "default")
 
 
 def test_config_lists_defaults_under_headings(capsys: pytest.CaptureFixture[str]) -> None:
@@ -66,17 +70,16 @@ def test_config_set_saves_and_unset_forgets(capsys: pytest.CaptureFixture[str]) 
     assert cli.main(["config", "set", "local-host", "127.0.0.2"]) == 0
     assert capsys.readouterr().out == f"saved local_host in {config_path()}\n"
     assert cli.main(["config", "set", "ssh_port", "2200"]) == 0
+    # How to reach the server is the login's alone.
+    assert capsys.readouterr().out == f"saved ssh_port for login s in {config_path()}\n"
     assert cli.main(["config", "set", "lock_confirm_links", "no"]) == 0
     saved_now = read_toml(config_path())
-    assert (saved_now["local_host"], saved_now["ssh_port"], saved_now["lock_confirm_links"]) == (
-        "127.0.0.2",
-        2200,
-        "no",
-    )
+    assert saved_now["settings"] == {"local_host": "127.0.0.2", "lock_confirm_links": "no"}
+    assert saved_now["logins"]["s"]["ssh_port"] == 2200
     assert read_config(config_path()) == ClientConfig("s.example.com", ssh_port=2200)
     assert cli.main(["config", "unset", "local_host"]) == 0
     assert cli.main(["config", "unset", "local_host"]) == 0
-    assert "local_host" not in read_toml(config_path())
+    assert "local_host" not in read_toml(config_path())["settings"]
     assert capsys.readouterr().out.splitlines()[-2:] == ["forgot local_host", "local_host isn't saved"]
 
 
@@ -143,7 +146,7 @@ def test_a_setting_no_option_reaches_is_read_variable_first(monkeypatch: pytest.
 def test_a_login_keeps_what_config_saved() -> None:
     assert cli.main(["config", "set", "local_host", "127.0.0.2"]) == 0
     write_config(config_path(), ClientConfig("s.example.com"))
-    assert read_toml(config_path())["local_host"] == "127.0.0.2"
+    assert read_toml(config_path())["settings"]["local_host"] == "127.0.0.2"
 
 
 def test_a_write_stopped_halfway_leaves_the_old_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

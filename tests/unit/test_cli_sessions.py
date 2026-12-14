@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from tests.logins import read_config, write_config
 from tests.unit.conftest import DOWN, ENTER, Typist
 from wildburrow import cli
 from wildburrow.cli import ask, menu, service, tokens
@@ -12,7 +13,7 @@ from wildburrow.cli import client as client_cli
 from wildburrow.cli.output import when
 from wildburrow.cli.settings import Tunnel
 from wildburrow.client import websocket
-from wildburrow.client.config import ClientConfig, config_path, read_config, write_config
+from wildburrow.client.config import ClientConfig, config_path
 from wildburrow.service import ServiceError
 
 SERVER = "tunnel.example.com"
@@ -202,7 +203,8 @@ def test_kick_reports_why_it_could_not_ask(logged_in: ClientConfig, server: Serv
 
 def test_kick_asks_the_server_given(logged_in: ClientConfig, server: Server) -> None:
     assert cli.main(["kick", "--who", "a", "--server", "other.example.com"]) == 1
-    assert server.asked[0][0] == logged_in.__replace__(server="other.example.com")
+    # None of the saved login's way in goes to another server.
+    assert server.asked[0][0] == ClientConfig("other.example.com")
 
 
 def test_kick_needs_a_target_without_a_terminal(server: Server, capsys: pytest.CaptureFixture[str]) -> None:
@@ -264,7 +266,7 @@ def test_a_command_needing_a_server_logs_in_first_in_a_terminal(
     assert server.asked[0][0].server == SERVER
     out = capsys.readouterr().out
     assert out.startswith("Not logged in to a server yet.\n")
-    assert f"saved {config_path()}\n" in out
+    assert f" in {config_path()}, the default\n" in out
 
 
 def test_a_given_server_needs_no_login(typed: Typist, server: Server) -> None:
@@ -350,7 +352,7 @@ def test_the_menu_opens_a_tunnel(typed: Typist, ran: Ran) -> None:
 def test_the_menu_logs_in(typed: Typist, ran: Ran) -> None:
     typed(DOWN, ENTER)
     assert cli.main([]) == 7
-    assert ran.calls == [("_login", (None, None, {}))]
+    assert ran.calls == [("_login", (None, None, {}, False))]
 
 
 def test_the_menu_mints_a_token(typed: Typist, ran: Ran) -> None:

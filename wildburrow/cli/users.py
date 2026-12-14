@@ -14,7 +14,7 @@ from wildburrow.cli.errors import Failure
 from wildburrow.cli.output import table, when
 from wildburrow.cli.settings import CLIENT_PREFIX, Remote, duration, never, options
 from wildburrow.client import websocket
-from wildburrow.client.config import ClientConfig, config_path, write_config
+from wildburrow.client.config import ClientConfig
 
 # Said whenever the server would forget what an admin just changed.
 MEMORY = (
@@ -216,6 +216,6 @@ def _join(server: str, code: str, settings: Join) -> int:
     auth = "password" if settings.password else "key"
     identity = "" if settings.key is UNSET else settings.key
     saved_login = ClientConfig(server, user=name, transport="websocket", auth=auth, identity=identity)
-    write_config(config_path(), saved_login)
-    click.echo(f"joined {server} as {name}; saved {config_path()}")
-    return 0
+    click.echo(f"joined {server} as {name}")
+    # None and False both leave the default as it is.
+    return client.save_login(saved.stored(creating=True), saved_login, default=False)  # pragma: no mutate

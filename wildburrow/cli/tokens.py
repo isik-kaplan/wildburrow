@@ -10,12 +10,12 @@ import click
 from isik.common.settings import UNSET, AskedAtUse, NoEnv, NoQuestion, ReplacedByFlow, Setting, Settings
 
 from wildburrow import durations, tokens
-from wildburrow.cli import ask
+from wildburrow.cli import ask, saved
 from wildburrow.cli.errors import Failure
 from wildburrow.cli.output import NEVER, table, when
 from wildburrow.cli.settings import CLIENT_PREFIX, never, options
 from wildburrow.client import websocket
-from wildburrow.client.config import ClientConfig, config_path, read_config
+from wildburrow.client.config import ClientConfig
 from wildburrow.config import PREFIX
 from wildburrow.core.names import ANY, InvalidName, parse_patterns
 from wildburrow.durations import UNITS
@@ -222,14 +222,14 @@ def _token(
     grant = tokens.Grant(name, patterns, _expiry(expires, now), now, tokens.new_id())
     if not _confirmed(grant, yes):
         return 1
-    saved = read_config(config_path()) or ClientConfig("")
+    login = saved.login_config() or ClientConfig("")
     try:
-        key = websocket.identity_file(identity or saved.identity)
+        key = websocket.identity_file(identity or login.identity)
         armored = websocket.sign(key, tokens.NAMESPACE, grant.payload())
     except websocket.ClientError as exc:
         raise Failure(str(exc)) from None
     value = tokens.encode(grant.payload(), tokens.unarmor(armored))
-    target = server or saved.server
+    target = server or login.server
     registered = False if offline else _register(grant, target)
     if registered is None:
         return 1
@@ -251,7 +251,7 @@ def _register(grant: tokens.Grant, server: str) -> bool | None:
     Registers `grant` with `server`: True once it is; False when it couldn't be and minting it anyway was asked
     for; None when it wasn't.
     """
-    config = read_config(config_path())
+    config = saved.login_config()
     if config is None or not server:
         problem = "no saved login to reach a server with"
     else:
@@ -273,7 +273,7 @@ def _entry(grant: tokens.Grant) -> dict[str, Any]:
 
 
 def _list_tokens() -> int:
-    config = read_config(config_path())
+    config = saved.login_config()
     found: dict[str, Any] = {"tokens": [], "denied_names": {}}
     if config is not None:
         answer = _talk(config, [_grant(entry) for entry in unsynced(config.server)], listing=True)
@@ -334,7 +334,7 @@ def sync_tokens() -> int:
 
 
 def _sync() -> int:
-    config = read_config(config_path())
+    config = saved.login_config()
     if config is None:
         raise Failure("no saved login to reach a server with: run `wildburrow login` first", 2)
     waiting = unsynced(config.server)

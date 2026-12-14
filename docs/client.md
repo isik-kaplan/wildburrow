@@ -29,8 +29,34 @@ all a client needs.
 ```sh
 wildburrow login tunnel.example.com --transport websocket --identity ~/.ssh/id_ed25519
 wildburrow login tunnel.example.com --token wb1...      # a token someone minted for you
-wildburrow logout                                       # forget the saved server
+wildburrow logout                                       # forget the default login
 ```
+
+## Several servers
+
+Each server gets a login of its own, saved by name. `login` names it after the first part of the server's host
+(`tunnel` for `tunnel.example.com`), or keeps the name the server's login already has; `--login NAME` names it yourself.
+The first login saved is the default, the one every command uses unless told another.
+
+```sh
+wildburrow login work.example.com --token wb1...        # saved as work, beside the default
+wildburrow 3000 app --login work                         # this run uses work
+WILDBURROW_CLIENT_LOGIN=work wildburrow tunnels          # or every run in this shell
+wildburrow logins                                        # each login, its server and how it logs in
+wildburrow logins --check                                # and which wildburrow each server runs
+wildburrow logins default work                           # make work the default
+wildburrow logins rename work job
+wildburrow logout work                                   # forget one; --all forgets every one
+wildburrow info --login work                             # what work's server runs, and which side is behind
+```
+
+- A name already taken by another server's login is asked for again, or refused without a terminal.
+- Forgetting the default makes the only login left the default, or asks which one when there are several.
+- `--server HOST` uses the login saved for HOST. A server with none gets nothing of another server's login, only
+  the settings every login shares and the options given.
+- `--config-file PATH` reads, and saves into, another file for that one run: your usual file isn't touched.
+  `login` and `join` make the file when it isn't there; every other command fails rather than read nothing.
+  It has no variable, so a shell can't quietly move your config elsewhere.
 
 ## Opening a tunnel
 
@@ -87,14 +113,24 @@ Any client setting a variable can give can also be saved in `~/.config/wildburro
 variable: an option wins over its variable, a variable over an answer you type, an answer over what's saved, and what's
 saved over the built-in default. A question starts from what's saved.
 
+A setting is saved for every login, or for one: what a login saves wins over what's saved for all of them. How to
+reach a server (`server`, `transport`, `auth`, `user`, `identity`, `token`, `url`, `ssh_port`) is only ever a
+login's own.
+
 ```sh
-wildburrow config                          # every setting, its value, and where it comes from
-wildburrow config set local-host 127.0.0.2
-wildburrow config set lock-expires 12h     # every locked tunnel's logins last 12 hours
+wildburrow config                              # every setting, its value, and where it comes from
+wildburrow config set local-host 127.0.0.2     # for every login
+wildburrow config set retry-max 5 --login work # for work only
+wildburrow config set lock-expires 12h         # every locked tunnel's logins last 12 hours
 wildburrow config unset local-host
 ```
 
-`login` saves the connection settings there too, and `logout` forgets only those.
+`login` saves the connection settings in its login, and `logout` forgets only that login.
+
+The file says its format in `format`. A wildburrow from before 0.12.0 wrote one login and no format; the first command
+of a newer one turns that into a login named after its server, made the default, and says so once. An older
+wildburrow can't read the newer file, so going back to one means logging in again. A file from a newer wildburrow
+than yours is refused, untouched, rather than misread.
 
 ## Transports
 
@@ -115,7 +151,7 @@ and doubling up to `--retry-max` (default 30). Over websocket it also waits for 
 - So does the server ending the session on purpose, because its token expired or someone ran `wildburrow kick`; the
   client prints `closed: ` and the reason. See [sessions.md](sessions.md).
 - `--no-reconnect` makes any disconnect end it.
-- `login` saves these flags like the others, and `connect` overrides them for a run.
+- `login` saves these flags in its login like the others, and `connect` overrides them for a run.
 - Reconnecting takes back your own names straight away, even before the server has noticed the old connection is gone.
 
 ## Never asking

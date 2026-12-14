@@ -1,0 +1,7 @@
+Usage: wildburrow logins rename [OPTIONS] OLD NEW
+
+  Rename login OLD to NEW, which stays the default if it was.
+
+Options:
+  --config-file PATH  read and save this file instead of the usual config.toml, for this run only
+  -h, --help          Show this message and exit.

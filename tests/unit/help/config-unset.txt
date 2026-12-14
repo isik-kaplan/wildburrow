@@ -3,4 +3,7 @@ Usage: wildburrow config unset [OPTIONS] NAME
   Forget the saved value of the client setting NAME.
 
 Options:
-  -h, --help  Show this message and exit.
+  --login NAME        the saved login to use, also WILDBURROW_CLIENT_LOGIN (default: the one
+                      `wildburrow logins` marks)
+  --config-file PATH  read and save this file instead of the usual config.toml, for this run only
+  -h, --help          Show this message and exit.

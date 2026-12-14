@@ -7,6 +7,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Logins for several servers, by name.** `wildburrow login` saves each server's login under a name, the first part of
+  its host unless `--login NAME` says otherwise; the first one is the default. Every client command takes `--login
+  NAME` (or `WILDBURROW_CLIENT_LOGIN`) to use another. `wildburrow logins` lists them, `--check` asks which wildburrow
+  each server runs, and `logins default` and `logins rename` change them. `wildburrow logout NAME` forgets one, and
+  `--all` every one.
+- **Settings for every login, or one.** `wildburrow config set NAME VALUE` saves for every login, and `--login NAME`
+  for one, whose value then wins. `wildburrow config` says which a value comes from.
+- **`wildburrow info`** says which wildburrow the server runs, how it takes logins, and whether it or the client is
+  behind.
+- **`--config-file PATH`** on every client command reads and saves another config file for that run, leaving the
+  usual one alone.
+
+### Changed
+
+- **The config file has a new layout**, with a `format`, the logins under `[logins.NAME]` and shared settings under
+  `[settings]`. The first command turns an older file into it, naming its login after the server and saying so once.
+  Clients before 0.12.0 can't read the new file: going back to one means logging in again.
+- **`--server HOST` uses HOST's own saved login.** Before, it sent the saved login's token, user and key to
+  whichever server was named.
+
 ## [0.11.0] - 2026-12-14
 
 ### Added

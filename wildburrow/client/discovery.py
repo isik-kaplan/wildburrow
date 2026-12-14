@@ -32,6 +32,11 @@ class _Refuse(urllib.request.HTTPRedirectHandler):
 
 
 def fetch(base: str, known: Mapping[str, Sequence[str]]) -> Published | None:
+    """The part of the document under `base` this client understands, or None when there's none to be had."""
+    return parse(read(base), known)
+
+
+def read(base: str) -> bytes | None:
     """The document under `base`, or None when there's none to be had: an older server, or anything amiss."""
     url = base.removesuffix("/") + protocol.INFO_PATH
     try:
@@ -43,11 +48,11 @@ def fetch(base: str, known: Mapping[str, Sequence[str]]) -> Published | None:
         return None
     except OSError, ValueError:
         return None
-    return parse(data, known) if len(data) <= LIMIT else None
+    return data if len(data) <= LIMIT else None
 
 
-def parse(data: bytes, known: Mapping[str, Sequence[str]]) -> Published | None:
-    """The part of a document this client understands; a newer server may offer more than it knows."""
+def parse(data: bytes | None, known: Mapping[str, Sequence[str]]) -> Published | None:
+    """The part of a document this client understands, None for none; a newer server may offer more than it knows."""
     try:
         return _parse(json.loads(data), known)
     except ValueError, KeyError, TypeError, AttributeError, RecursionError:

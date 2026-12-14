@@ -20,7 +20,7 @@ def _tunnel() -> int:
 
 
 def _login() -> int:
-    return client._login(None, None, {})
+    return client._login(None, None, {}, False)
 
 
 def _token() -> int:

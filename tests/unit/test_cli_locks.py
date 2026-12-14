@@ -8,6 +8,7 @@ import click
 import pytest
 from isik.common.settings import UNSET
 
+from tests.logins import write_config
 from tests.unit.conftest import ENTER, Typist
 from tests.unit.test_cli_sessions import SERVER, Manager, Ran
 from wildburrow import cli
@@ -16,7 +17,7 @@ from wildburrow.cli import locking, menu
 from wildburrow.cli.output import when
 from wildburrow.cli.settings import Tunnel
 from wildburrow.client import websocket
-from wildburrow.client.config import ClientConfig, config_path, write_config
+from wildburrow.client.config import ClientConfig, config_path
 from wildburrow.client.http2 import Http
 from wildburrow.client.locking import TYPED, LockRequest, new_secret
 from wildburrow.locks import FIELDS, PASSWORD_BYTES
@@ -536,7 +537,7 @@ def test_any_lock_option_takes_the_lock_settings(connected: Connected, args: tup
 
 
 def test_the_tunnel_goes_to_the_server_given(connected: Connected) -> None:
-    assert run("--server", "other.example.com") == 0
+    assert run("--server", "other.example.com", "--token", "t") == 0
     assert connected.calls[0][0].server == "other.example.com"
 
 

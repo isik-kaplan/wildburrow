@@ -1,0 +1,15 @@
+Usage: wildburrow logins [OPTIONS] [COMMAND] [ARGS]...
+
+  List the saved logins, marking the default.
+
+  Each one's name, its server and how it logs in; with --check, which wildburrow the server runs
+  too.
+
+Options:
+  --config-file PATH  read and save this file instead of the usual config.toml, for this run only
+  --check             ask each server which wildburrow it runs too
+  -h, --help          Show this message and exit.
+
+Commands:
+  default  Make login NAME the one commands use unless told another.
+  rename   Rename login OLD to NEW, which stays the default if it was.

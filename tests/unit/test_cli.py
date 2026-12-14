@@ -1,5 +1,4 @@
 import builtins
-import dataclasses
 import functools
 import logging
 import os
@@ -18,13 +17,14 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from isik.cli.testing import assert_reachable
 
+from tests.logins import read_config, write_config
 from tests.unit.conftest import CTRL_C, DOWN, ENTER, LoginServer, Typist
 from wildburrow import cli, plugins
-from wildburrow.cli import ask
+from wildburrow.cli import ask, saved
 from wildburrow.cli import client as client_cli
 from wildburrow.cli import server as server_cli
 from wildburrow.client import discovery
-from wildburrow.client.config import ClientConfig, config_path, read_config, read_toml, write_config, write_toml
+from wildburrow.client.config import ClientConfig, config_path, load, read_toml, write_toml
 from wildburrow.client.http2 import Http
 from wildburrow.client.ssh import KEEPALIVE, ssh_command
 from wildburrow.config import PREFIX
@@ -127,8 +127,11 @@ def test_port_and_names_default_to_connect(execs: list[list[str]]) -> None:
 def test_flags_override_saved_config(execs: list[list[str]]) -> None:
     cli.main(["login", "saved.example.com", "--ssh-port", "1", "--user", "saved"])
     cli.main(["connect", "8000", "a", "--server", "other.example.com", "--ssh-port", "2", "--local-host", "127.0.0.1"])
-    expected = ssh_command(ClientConfig("other.example.com", 2, "saved"), 8000, ["a"], "127.0.0.1")
+    # Another server gets none of the saved login's: its user is the local one.
+    expected = ssh_command(ClientConfig("other.example.com", 2), 8000, ["a"], "127.0.0.1")
     assert execs == [expected]
+    cli.main(["connect", "8000", "a", "--server", "saved.example.com"])
+    assert execs[1] == ssh_command(ClientConfig("saved.example.com", 1, "saved"), 8000, ["a"], "localhost")
 
 
 def test_connect_without_saved_config(execs: list[list[str]], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,9 +165,11 @@ def test_bad_connect_arguments_are_usage_errors(
 
 def test_login_writes_config(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["login", "s.example.com"]) == 0
-    assert tomllib.loads(config_path().read_text()) == dataclasses.asdict(ClientConfig("s.example.com"))
+    assert tomllib.loads(config_path().read_text()) == {
+        "format": 2, "default": "s", "logins": {"s": {"server": "s.example.com"}}
+    }  # fmt: skip
     assert config_path().stat().st_mode & 0o777 == 0o600
-    assert capsys.readouterr().out == f"saved {config_path()}\n"
+    assert capsys.readouterr().out == f"saved login s for s.example.com in {config_path()}, the default\n"
 
 
 def test_version(capsys: pytest.CaptureFixture[str]) -> None:
@@ -704,7 +709,10 @@ def test_login_to_another_server_starts_from_its_defaults(typed: Typist, login_s
     typed("\b" * 15, "new.example.com", ENTER, ENTER, ENTER, "t", ENTER)
     assert cli.main(["login"]) == 0
     assert login_server.asked == ["https://new.example.com"]
-    assert read_config(config_path()) == ClientConfig("new.example.com", transport="websocket", auth="token", token="t")
+    # Saved beside the old one, which stays the default.
+    saved = load(config_path(), print)
+    assert saved.default == "old"
+    assert saved.config("new") == ClientConfig("new.example.com", transport="websocket", auth="token", token="t")
 
 
 def test_login_to_the_same_server_keeps_the_earlier_choice(typed: Typist, login_server: LoginServer) -> None:
@@ -776,14 +784,14 @@ def test_logout_forgets_the_server(capsys: pytest.CaptureFixture[str], no_termin
     write_config(config_path(), ClientConfig("s.example.com"))
     assert cli.main(["logout"]) == 0
     assert not config_path().exists()
-    assert capsys.readouterr().out == "forgot s.example.com\n"
+    assert capsys.readouterr().out == "forgot s (s.example.com)\n"
 
 
 def test_logout_keeps_the_other_settings_saved(no_terminal: None) -> None:
     write_toml(config_path(), {"local_host": "127.0.0.2"})
     write_config(config_path(), ClientConfig("s.example.com"))
     assert cli.main(["logout"]) == 0
-    assert read_toml(config_path()) == {"local_host": "127.0.0.2"}
+    assert read_toml(config_path()) == {"format": 2, "settings": {"local_host": "127.0.0.2"}}
     assert read_config(config_path()) is None
 
 
@@ -793,7 +801,7 @@ def test_logout_asks_first_in_a_terminal(typed: Typist, answer: str, code: int, 
     typed(answer)
     assert cli.main(["logout"]) == code
     assert config_path().exists() is kept
-    assert typed.showed(f"? Forget s.example.com? {'No' if kept else 'Yes'}")
+    assert typed.showed(f"? Forget s (s.example.com)? {'No' if kept else 'Yes'}")
 
 
 def test_logout_yes_skips_the_question(typed: Typist) -> None:
@@ -809,7 +817,8 @@ def test_logout_without_a_login(capsys: pytest.CaptureFixture[str]) -> None:
 
 HELP = Path(__file__).parent / "help"
 PAGES = [
-    [], ["connect"], ["login"], ["logout"], ["names"], ["tunnels"], ["kick"], ["links"], ["links", "add"],
+    [], ["connect"], ["login"], ["logout"], ["logins"], ["logins", "default"], ["logins", "rename"], ["info"],
+    ["names"], ["tunnels"], ["kick"], ["links"], ["links", "add"],
     ["links", "end"], ["config"], ["config", "set"], ["config", "unset"],
     ["serve"], ["passwords"], ["passwords", "hash"], ["tokens"], ["tokens", "new"], ["tokens", "deny"],
     ["tokens", "sync"],
@@ -899,13 +908,13 @@ def _bound(command: click.Command) -> list[click.Command]:
 
 @pytest.mark.parametrize("command", _bound(cli.cli), ids=lambda command: command.name)
 def test_every_setting_can_be_given_or_says_why_not(command: click.Command) -> None:
-    assert_reachable(command)
+    assert_reachable(command, plain_options=saved.UNASKED)
 
 
 def test_the_client_commands_declare_their_settings() -> None:
     assert {command.name for command in _bound(cli.cli)} == {
-        "connect", "login", "logout", "names", "tunnels", "kick", "links", "add", "end", "new", "deny", "users",
-        "invite", "promote", "demote", "remove", "join",
+        "connect", "login", "logout", "logins", "info", "names", "tunnels", "kick", "links", "add", "end", "new",
+        "deny", "users", "invite", "promote", "demote", "remove", "join",
     }  # fmt: skip
 
 

@@ -7,9 +7,10 @@ from websockets.exceptions import ConnectionClosed
 
 from tests.conftest import DOMAIN, TIMEOUT, Backend, Connect, Credentials, Running, StartServer
 from tests.e2e.test_websocket import client_config, local, raw_control, signed, start_client, stop
+from tests.logins import write_config
 from wildburrow import cli, protocol, tokens
 from wildburrow.client import websocket
-from wildburrow.client.config import config_path, write_config
+from wildburrow.client.config import config_path
 from wildburrow.core.sessions import GRACE_SECONDS
 
 pytestmark = pytest.mark.e2e

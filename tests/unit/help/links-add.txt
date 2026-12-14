@@ -3,6 +3,10 @@ Usage: wildburrow links add [OPTIONS] URL
   Make one more one-time link to a locked tunnel of yours, landing on URL.
 
 Options:
+  --login NAME                  the saved login to use, also WILDBURROW_CLIENT_LOGIN (default: the
+                                one `wildburrow logins` marks)
+  --config-file PATH            read and save this file instead of the usual config.toml, for this
+                                run only
   --server TEXT                 server to use instead of the saved one
   --token TEXT                  token to log in with; means --auth token
   --ssh-port INTEGER            SSH port (1-65535) (default: 2222)

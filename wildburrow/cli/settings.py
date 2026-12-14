@@ -282,3 +282,8 @@ class Tunnel(
 
 class Login(Settings, prefix=CLIENT_PREFIX):
     connection = Group(Connection)
+    default = Setting(
+        bool, "make it the default login, the one commands use unless told another", default=False, negatable=False,
+        env=NoEnv(reason="the default is saved, not set for a run; a variable would make every login saved it"),
+        question=NoQuestion(reason="the first login saved is the default; another becomes it when asked for"),
+    )  # fmt: skip

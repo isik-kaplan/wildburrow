@@ -3,10 +3,11 @@ from typing import Any
 
 import pytest
 
+from tests.logins import read_config, write_config
 from wildburrow import cli
 from wildburrow.cli import users
 from wildburrow.client import websocket
-from wildburrow.client.config import ClientConfig, config_path, read_config, write_config
+from wildburrow.client.config import ClientConfig, config_path
 
 NOW = 1_800_000_000
 CAROL = {"name": "carol", "alias": "c", "source": "database", "admin": True, "password": True, "keys": ["phone"],
@@ -162,7 +163,9 @@ def test_joining_sets_a_password_and_saves_the_login(
     joins: list, prompts: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert cli.main(["join", "s.example.com", "wbi_x", "--alias", "c"]) == 0
-    assert capsys.readouterr().out == f"joined s.example.com as carol; saved {config_path()}\n"
+    assert capsys.readouterr().out == (
+        f"joined s.example.com as carol\nsaved login s for s.example.com in {config_path()}, the default\n"
+    )
     assert prompts == ["password: ", "again: "]
     assert joins == [(ClientConfig("s.example.com", transport="websocket"),
                       {"code": "wbi_x", "alias": "c", "password": "pw"})]  # fmt: skip
@@ -218,3 +221,12 @@ def test_a_key_joined_with_and_no_device_is_named_by_its_comment(joins: list, tm
     assert cli.main(["join", "s.example.com", "wbi_x", "--key", str(key)]) == 0
     assert joins[0][1] == {"code": "wbi_x", "public_key": "ssh-ed25519 AAAA me@laptop", "password": "pw"}
     assert read_config(config_path()).auth == "password"  # type: ignore[union-attr]
+
+
+def test_joining_another_server_saves_a_login_beside_the_default(joins: list, tmp_path: Path) -> None:
+    write_config(config_path(), ClientConfig("first.example.com"))
+    assert cli.main(["join", "s.example.com", "wbi_x"]) == 0
+    assert read_config(config_path()) == ClientConfig("first.example.com")
+    other = tmp_path / "other.toml"
+    assert cli.main(["join", "s.example.com", "wbi_x", "--login", "team", "--config-file", str(other)]) == 0
+    assert read_config(other) == ClientConfig("s.example.com", user="carol", transport="websocket", auth="password")

@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from tests.conftest import Credentials
+from tests.logins import write_config
 from tests.unit.conftest import ENTER, Typist
 from wildburrow import cli, tokens
 from wildburrow.auth.token import TokenAuth, TokenSettings
@@ -17,7 +18,7 @@ from wildburrow.cli import client as client_cli
 from wildburrow.cli import tokens as tokens_cli
 from wildburrow.cli.output import when
 from wildburrow.client import websocket
-from wildburrow.client.config import ClientConfig, config_path, write_config
+from wildburrow.client.config import ClientConfig, config_path
 from wildburrow.config import PREFIX
 from wildburrow.core.types import Peer, TokenCredential
 

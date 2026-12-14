@@ -12,9 +12,10 @@ import pytest
 
 from tests.conftest import DOMAIN, TIMEOUT, Backend, Credentials, Running, StartServer, http
 from tests.e2e.test_websocket import TOKEN, client_config, local, raw_control, start_client, stop
+from tests.logins import write_config
 from wildburrow import cli, protocol
 from wildburrow.client import websocket
-from wildburrow.client.config import config_path, write_config
+from wildburrow.client.config import config_path
 from wildburrow.client.locking import LockRequest
 from wildburrow.tokens import digest
 

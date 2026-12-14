@@ -9,8 +9,10 @@ Options:
 
 Commands:
   connect    Tunnel a local port (the default command): wildburrow 3000 myapp '*.foo'
-  login      Save the server and how to connect to it.
-  logout     Forget the saved server.
+  login      Save a login: the server and how to connect to it.
+  logout     Forget a saved login.
+  logins     List the saved logins, marking the default.
+  info       Say which wildburrow the server runs.
   names      List the names bound on the server right now, and which are yours.
   tunnels    List who is connected to the server, as far as you may see.
   kick       End sessions on the server, each TARGET a session id from `wildburrow tunnels`,...

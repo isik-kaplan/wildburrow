@@ -7,7 +7,7 @@ from typing import Any
 
 import click
 
-from wildburrow.cli import ask, client, menu, saved, server, service, tokens, users
+from wildburrow.cli import ask, client, logins, menu, saved, server, service, tokens, users
 from wildburrow.service import ServiceError
 
 PROG = "wildburrow"
@@ -65,10 +65,15 @@ def _alone(ctx: click.Context) -> int:
     return menu.run()
 
 
-for command in (client.connect, client.login, client.logout, client.names, client.tunnels, client.kick, client.links,
-                tokens.tokens_group, users.users_group, users.join, saved.config, server.serve, service.service,
-                server.passwords):  # fmt: skip
+# Every command a client runs, each reading a login from a config file.
+CLIENT_COMMANDS = (client.connect, client.login, client.logout, logins.logins, logins.info, client.names,
+                   client.tunnels, client.kick, client.links, tokens.tokens_group, users.users_group, users.join,
+                   saved.config)  # fmt: skip
+for command in (*CLIENT_COMMANDS, server.serve, service.service, server.passwords):
     cli.add_command(command)
+for command in CLIENT_COMMANDS:
+    # Every login is listed, renamed or made the default by name.
+    saved.selecting(command, login=command is not logins.logins)
 
 
 # What a shell gives a command ctrl+c stopped.

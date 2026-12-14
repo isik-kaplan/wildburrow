@@ -30,9 +30,10 @@ from tests.conftest import (
 )
 from tests.h2app import Answer, H2App
 from tests.h2app import listening as h2_listening
+from tests.logins import read_config
 from wildburrow import cli, mux, protocol, tokens
 from wildburrow.client import websocket
-from wildburrow.client.config import ClientConfig, config_path, read_config
+from wildburrow.client.config import ClientConfig, config_path
 from wildburrow.client.websocket import Client, sign
 from wildburrow.tokens import digest, new_token
 

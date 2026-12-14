@@ -1,0 +1,7 @@
+Usage: wildburrow logins default [OPTIONS] NAME
+
+  Make login NAME the one commands use unless told another.
+
+Options:
+  --config-file PATH  read and save this file instead of the usual config.toml, for this run only
+  -h, --help          Show this message and exit.

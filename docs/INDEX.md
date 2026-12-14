@@ -4,8 +4,8 @@ Each page covers one part: what it does, how to use it, and what to know.
 
 ## Using it
 
-- [client.md](client.md) - installing the client, `login` and `logout`, the two transports, how a tunnel stays up,
-  proxies, and plain `ssh`
+- [client.md](client.md) - installing the client, `login` and `logout`, logins for several servers, the two
+  transports, how a tunnel stays up, proxies, and plain `ssh`
 - [names.md](names.md) - names and wildcards at any depth, which one a request reaches, binding a tunnel's names all
   or none, `wildburrow names`, and several local sites behind one router
 - [tokens.md](tokens.md) - signed tokens to let people in without an SSH key on the server: minting, scoping by name,

@@ -5,6 +5,10 @@ Usage: wildburrow join [OPTIONS] SERVER CODE
   Sets up your password, your key or both, and saves the login as `wildburrow login` does.
 
 Options:
+  --login NAME                the saved login to use, also WILDBURROW_CLIENT_LOGIN (default: the
+                              one `wildburrow logins` marks)
+  --config-file PATH          read and save this file instead of the usual config.toml, for this
+                              run only
   --key PATH                  log in with this SSH key too: the private key's path (default: no
                               key)
   --password / --no-password  set a password, asked twice (default: yes)

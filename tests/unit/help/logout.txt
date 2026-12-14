@@ -1,7 +1,13 @@
-Usage: wildburrow logout [OPTIONS]
+Usage: wildburrow logout [OPTIONS] [NAME]
 
-  Forget the saved server.
+  Forget a saved login.
+
+  NAME, else the one --login names, else the default; with --all, every login.
 
 Options:
-  -y, --yes   don't ask first
-  -h, --help  Show this message and exit.
+  --login NAME        the saved login to use, also WILDBURROW_CLIENT_LOGIN (default: the one
+                      `wildburrow logins` marks)
+  --config-file PATH  read and save this file instead of the usual config.toml, for this run only
+  -y, --yes           don't ask first
+  --all               forget every saved login
+  -h, --help          Show this message and exit.

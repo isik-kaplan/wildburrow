@@ -7,11 +7,12 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from tests.logins import save_setting, write_config
 from tests.unit.test_cli_locks import home, quiet_env  # noqa: F401
 from wildburrow import cli
 from wildburrow.cli import client as client_cli
 from wildburrow.cli import saved
-from wildburrow.client.config import LOGIN, ClientConfig, config_path, read_toml, write_config, write_toml
+from wildburrow.client.config import LOGIN, ClientConfig, config_path
 
 # Each setting's two sample values: the option's arguments, the text a variable or config.toml holds, and the value
 # either resolves to. The first is given the stronger way when two are given.
@@ -111,8 +112,7 @@ def give(
         held.write_text(text + "\n")
         monkeypatch.setenv(f"{variable}_FILE", str(held))
     else:
-        typed = sample[2] if name in LOGIN else text
-        write_toml(config_path(), {**read_toml(config_path()), name: typed})
+        save_setting(config_path(), name, sample[2] if name in LOGIN else text)
     return []
 
 

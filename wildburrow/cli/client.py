@@ -16,7 +16,6 @@ from wildburrow.cli.settings import (
     ANY_USES,
     AUTH_METHODS,
     CLIENT_PREFIX,
-    DEFAULTS,
     TRANSPORTS,
     Login,
     Remote,
@@ -27,7 +26,7 @@ from wildburrow.cli.settings import (
     use_limit,
 )
 from wildburrow.client import discovery, ssh, websocket
-from wildburrow.client.config import ClientConfig, config_path, forget_login, read_config, write_config
+from wildburrow.client.config import REACH, ClientConfig, Saved, name_for
 from wildburrow.client.http2 import CHECK_PATH, Http
 from wildburrow.config import PREFIX
 from wildburrow.locks import PATH
@@ -112,20 +111,22 @@ def reach(settings: Remote) -> ClientConfig:
 
 
 def server_config(server: str | None) -> ClientConfig:
-    """The saved login, on `server` if given; in a terminal with none saved, logging in first."""
-    saved = read_config(config_path())
-    if not server and not saved:
+    """The login this run uses: the one it names, else `server`'s, else the default; logging in first if needed.
+
+    A server given with no login saved for it gets none of another server's: only the settings every login shares.
+    """
+    stored = saved.stored()
+    name = stored.named(server) if server and saved.named() is None else saved.chosen(stored)
+    if not server and name is None:
         if not ask.interactive():
             raise Failure("no server configured: run `wildburrow login` or pass --server", 2)
         click.echo("Not logged in to a server yet.")
-        _login(None, None, {})
-        saved = read_config(config_path())
-    if saved is None:
-        assert server is not None  # noqa: S101
-        config = ClientConfig(server)
-    else:
-        config = dataclasses.replace(saved, server=server or saved.server)
-    return config
+        # With none saved, the first login is the default whatever this says.
+        _login(None, None, {}, False)  # pragma: no mutate
+        stored = saved.stored()
+        name = saved.chosen(stored)
+    config = stored.config(name)
+    return dataclasses.replace(config, server=server or config.server)
 
 
 def _key_file(answer: str) -> str | None:
@@ -190,8 +191,10 @@ def _pick(question: str, choices: dict[str, str], default: str) -> str:
     return only
 
 
-def _ask_login(saved: ClientConfig) -> ClientConfig:
-    server = ask.text("Server", saved.server, ask.required)
+def _ask_login(stored: Saved, name: str | None) -> ClientConfig:
+    """Asks for a login, offering login `name`'s server and starting from the login of the server typed, if any."""
+    server = ask.text("Server", stored.config(name).server, ask.required)
+    saved = stored.config(stored.named(server))
     published = _published(dataclasses.replace(saved, server=server))
     if published is None:
         offered, mine = AUTH_BY_TRANSPORT, True
@@ -224,20 +227,27 @@ def _ask_login(saved: ClientConfig) -> ClientConfig:
 @click.command()
 @click.argument("server", required=False)
 def login(server: str | None, settings: Login) -> int:
-    """Save the server and how to connect to it. Asks for each, given no SERVER in a terminal."""
-    return _login_given(server, settings.connection.given())
+    """Save a login: the server and how to connect to it. Asks for each, given no SERVER in a terminal.
+
+    Saved under --login NAME, else under the name the server's login already has, else the first part of the
+    server's host. The first login saved, or one saved with --default, is the one commands use unless told otherwise.
+    """
+    return _login_given(server, settings.connection.given(), settings.default)
 
 
-def _login_given(server: str | None, given: dict[str, Any]) -> int:
-    return _login(server, given.pop("token", None), given)
+def _login_given(server: str | None, given: dict[str, Any], default: bool) -> int:
+    return _login(server, given.pop("token", None), given, default)
 
 
-def _login(server: str | None, token: str | None, options: dict[str, Any]) -> int:
-    path = config_path()
+def _login(server: str | None, token: str | None, options: dict[str, Any], default: bool) -> int:
+    stored = saved.stored(creating=True)
     if server is None and token is None and not _given(options):
         if not ask.interactive():
             raise Failure("missing SERVER: pass it, or run `wildburrow login` in a terminal to be asked", 2)
-        config = _ask_login(read_config(path) or DEFAULTS)
+        # A login named for the first time starts from the settings every login shares.
+        given = saved.named()
+        name = given if given in stored.logins else None if given else saved.chosen(stored)
+        config = _ask_login(stored, name)
     elif server is None:
         raise click.UsageError("Missing argument 'SERVER'.")
     else:
@@ -245,12 +255,51 @@ def _login(server: str | None, token: str | None, options: dict[str, Any]) -> in
         if token is not None:
             # A token says how to log in, so the method the server suggests doesn't replace it.
             given = {"auth": BY_TOKEN["auth"], **given}
-        config = _resolve(ClientConfig(server, **_given({"token": token}), **given), given)
+        # How to reach the server is what's given now; everything else stays as its login, or every login, has it.
+        fresh = {key: getattr(ClientConfig(server), key) for key in REACH}
+        base = dataclasses.replace(stored.config(stored.named(server)), **fresh)
+        config = _resolve(dataclasses.replace(base, **_given({"token": token}), **given), given)
         if config.auth == "token" and not config.token:
             click.echo(f"no token saved: pass --token, or set {TOKEN_ENV} when connecting", err=True)
-    write_config(path, config)
-    click.echo(f"saved {path}")
+    return save_login(stored, config, default)
+
+
+def save_login(stored: Saved, config: ClientConfig, default: bool) -> int:
+    """Saves `config` under the name this run gives it, saying where."""
+    name = _login_name(stored, config.server)
+    stored.save_login(name, config)
+    if default:
+        stored.default = name
+    path = saved.store(stored)
+    suffix = ", the default" if stored.default == name else f"; `wildburrow logins default {name}` makes it the default"
+    click.echo(f"saved login {name} for {config.server} in {path}{suffix}")
     return 0
+
+
+def _login_name(stored: Saved, server: str) -> str:
+    """--login's name, else the one this server's login has, else one from its host that no other server's has."""
+    given = saved.named()
+    if given is not None:
+        return saved.checked_name(given)
+    if (found := stored.named(server)) is not None:
+        return found
+    name = name_for(server)
+    if name not in stored.logins:
+        return name
+    taken = f"{name} is already the login for {stored.logins[name]['server']}"
+    if not ask.interactive():
+        raise Failure(f"{taken}: pass --login NAME to name this one", 2)
+    click.echo(taken)
+    return saved.checked_name(ask.text("Name for this login", "", _free(stored)))
+
+
+def _free(stored: Saved) -> Callable[[str], str | None]:
+    def check(answer: str) -> str | None:
+        if not saved.NAME.fullmatch(answer):
+            return "lowercase letters, digits and dashes"
+        return "taken" if answer in stored.logins else None
+
+    return check
 
 
 @options(Remote, interactive=never, current=saved.current)
@@ -425,32 +474,61 @@ def _still_valid(entry: dict[str, Any]) -> str | None:
     return f"their token {entry['token']} logs in {until}; to stop it sooner: wildburrow tokens deny {entry['token']}"
 
 
+FORGETTING = "forgetting a login is this run's to decide; a variable would"
+
+
 class Logout(Settings, prefix=CLIENT_PREFIX):
     yes = Setting(
         bool, "don't ask first", option=("-y", "--yes"), default=False, negatable=False,
-        env=NoEnv(reason="forgetting the login is this run's to decide; a variable would skip the question for good"),
+        env=NoEnv(reason=f"{FORGETTING} skip the question for good"),
         question=AskedAtUse(reason="the question names the saved server, so it's asked once that's been read"),
+    )  # fmt: skip
+    every = Setting(
+        bool, "forget every saved login", option="--all", default=False, negatable=False,
+        env=NoEnv(reason=f"{FORGETTING} forget every login whenever logout runs"),
+        question=NoQuestion(reason="logout forgets one login unless told all of them"),
     )  # fmt: skip
 
 
 @options(Logout, interactive=never)
 @click.command()
-def logout(settings: Logout) -> int:
-    """Forget the saved server."""
-    return _logout(settings.yes)
+@click.argument("name", required=False)
+def logout(name: str | None, settings: Logout) -> int:
+    """Forget a saved login.
+
+    NAME, else the one --login names, else the default; with --all, every login.
+    """
+    return _logout(name, settings.yes, settings.every)
 
 
-def _logout(yes: bool) -> int:
-    path = config_path()
-    saved = read_config(path)
-    if saved is None:
+def _logout(name: str | None, yes: bool, every: bool) -> int:
+    stored = saved.stored()
+    names = list(stored.logins) if every else [found] if (found := saved.chosen(stored, name)) else []
+    if not names:
         click.echo("not logged in")
         return 0
-    if not yes and ask.interactive() and not ask.confirm(f"Forget {saved.server}?"):
+    servers = _listed(f"{name} ({stored.logins[name]['server']})" for name in names)
+    if not yes and ask.interactive() and not ask.confirm(f"Forget {servers}?"):
         return 1
-    forget_login(path)
-    click.echo(f"forgot {saved.server}")
+    left = [name for name in stored.logins if name not in names]
+    # With none left there's no default; the file keeps none for no logins.
+    if stored.default in names and left:
+        stored.default = _next_default(left)
+    for name in names:
+        del stored.logins[name]
+    saved.store(stored)
+    click.echo(f"forgot {servers}")
     return 0
+
+
+def _next_default(left: list[str]) -> str:
+    """The default once the default is forgotten: the only login left, or the one picked of those left."""
+    if len(left) == 1:
+        click.echo(f"{left[0]} is the default now")
+        return left[0]
+    if not ask.interactive():
+        raise Failure("that's the default login: make another the default first (`wildburrow logins default NAME`)", 2)
+    return ask.choose("Which login is the default now?", {name: name for name in left}, left[0])
 
 
 @options(Remote, interactive=never, current=saved.current)

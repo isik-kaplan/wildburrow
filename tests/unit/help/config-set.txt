@@ -3,4 +3,7 @@ Usage: wildburrow config set [OPTIONS] NAME VALUE
   Save VALUE for the client setting NAME, below its option and variable.
 
 Options:
-  -h, --help  Show this message and exit.
+  --login NAME        the saved login to use, also WILDBURROW_CLIENT_LOGIN (default: the one
+                      `wildburrow logins` marks)
+  --config-file PATH  read and save this file instead of the usual config.toml, for this run only
+  -h, --help          Show this message and exit.

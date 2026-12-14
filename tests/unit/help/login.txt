@@ -1,8 +1,16 @@
 Usage: wildburrow login [OPTIONS] [SERVER]
 
-  Save the server and how to connect to it. Asks for each, given no SERVER in a terminal.
+  Save a login: the server and how to connect to it. Asks for each, given no SERVER in a terminal.
+
+  Saved under --login NAME, else under the name the server's login already has, else the first
+  part of the server's host. The first login saved, or one saved with --default, is the one
+  commands use unless told otherwise.
 
 Options:
+  --login NAME                  the saved login to use, also WILDBURROW_CLIENT_LOGIN (default: the
+                                one `wildburrow logins` marks)
+  --config-file PATH            read and save this file instead of the usual config.toml, for this
+                                run only
   --token TEXT                  token to log in with; means --auth token
   --ssh-port INTEGER            SSH port (1-65535) (default: 2222)
   --user TEXT                   SSH user (default: your local user)
@@ -14,4 +22,6 @@ Options:
   --retry-delay SECONDS         first wait before reconnecting, doubled after each failure
                                 (default: 1)
   --retry-max SECONDS           longest wait between reconnects (default: 30)
+  --default                     make it the default login, the one commands use unless told
+                                another
   -h, --help                    Show this message and exit.
