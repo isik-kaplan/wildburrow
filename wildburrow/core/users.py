@@ -143,7 +143,8 @@ class Users:
             # A token signed for a database user's name isn't theirs.
             return user.source != DATABASE
         if user is None:
-            user = User(self._store.next_id("users"), name, TOKEN)
+            # Its source is set once written, below, so what this one says is never read.
+            user = User(self._store.next_id("users"), name, TOKEN)  # pragma: no mutate
             write: Write = (store.USER, (user.id, name, TOKEN, self._store.now()))
         else:
             write = (store.SOURCE, (TOKEN, user.id))

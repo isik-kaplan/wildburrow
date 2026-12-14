@@ -831,8 +831,9 @@ async def test_a_visitor_saying_nothing_is_dropped() -> None:
 async def test_a_visitor_speaking_nonsense_is_dropped(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, "wildburrow.edge.http2")
     ours, theirs = await pair()
+    # Allowed to be quiet for longer than the test waits, so only the nonsense can end it in time.
     edge = Http2(
-        ours, route=to(App(replying(OK))), indexed=lambda t: True, peer=PEER, watch=Spy(), limit=4096, timeout=1
+        ours, route=to(App(replying(OK))), indexed=lambda t: True, peer=PEER, watch=Spy(), limit=4096, timeout=10
     )
     task = asyncio.create_task(edge.run())
     theirs[1].write(b"GET / HTTP/1.1\r\n\r\n")
