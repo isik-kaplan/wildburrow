@@ -7,6 +7,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Connections to the app no longer pile up half closed on the client.** A browser over HTTPS speaks HTTP/2, and the
+  server kept the app connections its requests had used for the next ones, without noticing when the app closed one.
+  The client then held each of those, half closed, for as long as the visitor stayed, which with a browser tab left open
+  or a proxy in front can be for good. The server now lets go of one as soon as the app closes it, or once it's gone
+  unused for `WILDBURROW_HEADER_TIMEOUT`.
+- **A visitor whose network went away is noticed.** The server has the system check on a visitor's connection after a
+  minute without a word, and gives up on it two minutes in, so a websocket whose visitor vanished no longer holds its
+  connection to the app.
+- **The client lets go of the app's connection once the app has hung up and the server says nothing for a minute**, so
+  a server that never ends its side, as older ones sometimes didn't, can't leave it half closed.
+
 ## [0.12.0] - 2026-12-14
 
 ### Added

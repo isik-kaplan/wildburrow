@@ -28,6 +28,10 @@ FATAL_CLOSE_CODES = {protocol.CLOSE_PROTOCOL_ERROR, protocol.CLOSE_AUTH_FAILED}
 
 
 # Told to the server in every hello, for its record; a server before 0.5.0 ignores it.
+# Once the app has hung up, how long the server may say nothing before the client lets go of the app's connection
+# itself. A server ends its side as soon as it's done, but one that doesn't, as servers before 0.13.0 sometimes didn't,
+# would leave the app's connection half closed for as long as its visitor stays.
+LINGER = 60
 CLIENT = {"version": protocol.VERSION, "platform": platform.platform(terse=True)}
 
 
@@ -511,7 +515,7 @@ class Client:
             await mux.refuse(stream)
             return
         await mux.accept(stream)
-        await relay(local, (stream, stream))
+        await relay(local, (stream, stream), linger=LINGER)
 
     async def _stream(self, control: ClientConnection, stream_id: str) -> None:
         try:
@@ -529,7 +533,7 @@ class Client:
             local[1].close()
             raise
         stream = protocol.WebSocketStream(data)
-        await relay(local, (stream, stream))
+        await relay(local, (stream, stream), linger=LINGER)
         await data.close()
 
 

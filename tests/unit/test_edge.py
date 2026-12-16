@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import ipaddress
 import logging
+import socket
 import ssl
 from collections.abc import AsyncIterator
 
@@ -11,8 +12,9 @@ from tests.unit.test_http import Reader, Writer
 from wildburrow.core.context import ServerContext
 from wildburrow.core.errors import TunnelUnavailable
 from wildburrow.core.types import Peer
+from wildburrow.edge import http
 from wildburrow.edge.exchange import tagged
-from wildburrow.edge.http import Edge
+from wildburrow.edge.http import Edge, keep_alive
 
 LOOPBACK = [ipaddress.ip_network("127.0.0.0/8")]
 REQUEST = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"
@@ -171,3 +173,23 @@ async def test_failed_requests_are_logged(
         reply, _ = await exchange("127.0.0.1", edge.port, data)
     assert reply.startswith(f"HTTP/1.1 {status} ".encode())
     assert caplog.record_tuples == [("wildburrow.edge.http", logging.INFO, message)]
+
+
+async def test_the_system_is_asked_to_notice_a_visitor_that_vanished(
+    ctx: ServerContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[list[int]] = []
+
+    def checked(sock: socket.socket) -> None:
+        keep_alive(sock)
+        idle = socket.TCP_KEEPIDLE if hasattr(socket, "TCP_KEEPIDLE") else socket.TCP_KEEPALIVE
+        options = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE), (socket.IPPROTO_TCP, idle)]
+        options += [(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL), (socket.IPPROTO_TCP, socket.TCP_KEEPCNT)]
+        seen.append([sock.getsockopt(level, option) for level, option in options])
+
+    monkeypatch.setattr(http, "keep_alive", checked)
+    ctx.root = Root()
+    async with running(ctx) as edge:
+        await exchange("127.0.0.1", edge.port, REQUEST)
+    # Asked after a minute's quiet, then every 15 seconds, and given up on after 4 asks go unanswered.
+    assert [[bool(on), *rest] for on, *rest in seen] == [[True, 60, 15, 4]]

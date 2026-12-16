@@ -1424,3 +1424,148 @@ async def test_a_visitor_quiet_with_nothing_going_is_let_go_of() -> None:
         # Then nothing is going, and quiet for that long ends the connection.
         async with asyncio.timeout(TIMEOUT):
             await s.task
+
+
+async def let_go(writer: asyncio.StreamWriter) -> None:
+    """Waits for the edge to close its end of a tunnel stream."""
+    async with asyncio.timeout(TIMEOUT):
+        while not writer.is_closing():
+            await asyncio.sleep(0.01)
+
+
+async def test_a_kept_stream_the_app_closes_is_let_go_of_while_the_visitor_stays() -> None:
+    async def once(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(OK)
+        await writer.drain()
+
+    app = App(once)
+    # Long enough that only the app closing can end it in time.
+    async with serving(to(app), wait=10) as s:
+        assert (await s.visitor.get()).body == b"ok"
+        # Otherwise the client holds its connection to the app, half closed, for as long as the visitor stays.
+        await let_go(app.upstreams[0])
+        assert s.edge._idle == {}
+
+
+async def test_a_kept_stream_the_app_sends_something_unasked_is_let_go_of() -> None:
+    async def then(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(OK)
+        await writer.drain()
+        await asyncio.sleep(0.05)
+        writer.write(b"nobody asked")
+        await writer.drain()
+        await reader.read()
+
+    app = App(then)
+    async with serving(to(app), wait=10) as s:
+        assert (await s.visitor.get()).body == b"ok"
+        await let_go(app.upstreams[0])
+        assert (await s.visitor.get()).body == b"ok"
+    assert app.opened == 2
+
+
+async def test_a_kept_stream_unused_as_long_as_a_visitor_may_be_quiet_is_let_go_of() -> None:
+    started = asyncio.Event()
+
+    async def stuck(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        started.set()
+        await reader.read()
+
+    idle, busy = App(replying(OK)), App(stuck)
+    routes = {b"/idle": idle, b"/busy": busy}
+
+    async def route(request: Request, head: bytes, body: ReadBody) -> bytes | Route:
+        return Route(routes[request.target.encode()], head, None, None)
+
+    async with serving(route, wait=0.2) as s:
+        await s.visitor.get(b"/idle")
+        # A request going keeps the visitor from being let go of, but not the stream it no longer uses.
+        await s.visitor.ask(b"/busy")
+        async with asyncio.timeout(TIMEOUT):
+            await started.wait()
+        await let_go(idle.upstreams[0])
+        assert not busy.upstreams[0].is_closing()
+        assert s.edge._idle == {}
+
+
+@pytest.mark.parametrize("last", [b"", b"HTTP/1.1 2"])
+async def test_a_kept_stream_the_app_closes_just_as_it_is_used_again_is_replaced(last: bytes) -> None:
+    async def then_gone(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(OK)
+        await writer.drain()
+        # Closing as the next request arrives, too late for the edge to have seen it coming.
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(last)
+        await writer.drain()
+
+    app = App(then_gone)
+    async with serving(to(app), wait=10) as s:
+        assert (await s.visitor.get()).body == b"ok"
+        assert (await s.visitor.get()).body == b"ok"
+    assert app.opened == 2
+
+
+async def test_one_kept_stream_let_go_of_leaves_the_others_kept() -> None:
+    gate = asyncio.Event()
+    served: list[int] = []
+
+    async def script(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        served.append(len(served))
+        mine = served[-1]
+        await gate.wait()
+        writer.write(OK)
+        await writer.drain()
+        if mine:
+            # The other one answers the next request too.
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(OK)
+            await writer.drain()
+            await reader.read()
+
+    app = App(script)
+    async with serving(to(app), wait=10) as s:
+        streams = [await s.visitor.ask() for _ in range(2)]
+        async with asyncio.timeout(TIMEOUT):
+            while app.opened < 2:
+                await asyncio.sleep(0.01)
+        gate.set()
+        for stream in streams:
+            await s.visitor.reply(stream)
+        await let_go(app.upstreams[0])
+        assert len(s.edge._idle[app]) == 1
+        assert (await s.visitor.get()).body == b"ok"
+    assert app.opened == 2
+
+
+class Resetting(App):
+    """A tunnel whose streams, once the app closes them, read as reset rather than ended."""
+
+    async def open_stream(self, peer: Peer) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        reader, writer = await super().open_stream(peer)
+        read = reader.read
+
+        async def reset(n: int = -1) -> bytes:
+            if data := await read(n):
+                return data
+            raise ConnectionResetError
+
+        reader.read = reset  # type: ignore[method-assign]
+        return reader, writer
+
+
+async def test_a_kept_stream_the_app_resets_is_let_go_of() -> None:
+    async def once(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(OK)
+        await writer.drain()
+
+    app = Resetting(once)
+    async with serving(to(app), wait=10) as s:
+        assert (await s.visitor.get()).body == b"ok"
+        await let_go(app.upstreams[0])
+        assert s.edge._idle == {}

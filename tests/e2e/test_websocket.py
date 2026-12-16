@@ -506,6 +506,50 @@ async def test_an_app_that_speaks_http2_gets_it_from_every_visitor_over_one_conn
     }  # fmt: skip
 
 
+@pytest.mark.acme
+async def test_an_app_hanging_up_on_a_browser_still_connected_is_let_go_of(
+    start_server: StartServer, credentials: Credentials, pebble: acme_env.Pebble, tls_env: dict[str, str], ws_env
+) -> None:
+    let_go = asyncio.Event()
+
+    async def keep_alive_then_hang_up(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        with contextlib.suppress(OSError, asyncio.IncompleteReadError):
+            head = await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            await writer.drain()
+            # As an app whose keep-alive ran out: done sending, then waiting for the other end to close as well.
+            writer.write_eof()
+            await reader.read()
+            if head.startswith(b"GET /page "):
+                let_go.set()
+        writer.close()
+
+    app = await asyncio.start_server(keep_alive_then_hang_up, "127.0.0.1", 0)
+    # A visitor may stay quiet longer than the test waits, so only the app hanging up can end it in time.
+    running = await start_server(**tls_env, **ws_env, WILDBURROW_HEADER_TIMEOUT="30")
+    roots = await asyncio.to_thread(pebble.root)
+    connector = functools.partial(
+        connect, host="127.0.0.1", port=running.https_port, ssl=ssl.create_default_context(cadata=roots)
+    )
+    config = client_config(credentials, "key", url=f"https://{DOMAIN}")
+    async with asyncio.timeout(TIMEOUT):
+        while not running.server.ctx.certs.ready(DOMAIN):
+            await asyncio.sleep(0.1)
+    async with app:
+        task, out = start_client(running, config, app.sockets[0].getsockname()[1], ["*.foo"], connector=connector)
+        await out.wait_for("ready:")
+        verify = ssl.create_default_context(cadata=roots)
+        async with httpx.AsyncClient(http2=True, http1=False, verify=verify, trust_env=False) as browser:
+            host = f"a.foo.{DOMAIN}"
+            url = f"https://127.0.0.1:{running.https_port}/page"
+            reply = await browser.get(url, headers={"Host": host}, extensions={"sni_hostname": host})
+            assert (reply.http_version, reply.content) == ("HTTP/2", b"ok")
+            # With the browser still connected, the client closes its end, rather than holding it half closed.
+            async with asyncio.timeout(TIMEOUT):
+                await let_go.wait()
+        await stop(task)
+
+
 async def test_cli_subprocess(
     start_server: StartServer, credentials: Credentials, backend: Backend, ws_env, tmp_path: Path
 ) -> None:

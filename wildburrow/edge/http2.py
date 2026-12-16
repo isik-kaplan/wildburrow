@@ -90,6 +90,8 @@ class _Upstream:
     def __init__(self, reader: StreamReader, writer: StreamWriter, limit: int, watch: Watch) -> None:
         self.reader = Buffer(reader, limit)
         self.writer = Counted(writer, IN, watch)
+        # While kept for the next request: what lets go of it once the app does, or once it's gone unused too long.
+        self.kept: asyncio.Task[None] | None = None
 
 
 class _Data:
@@ -369,6 +371,7 @@ class Http2:
         answer = None
         if body is Body.NONE and idle:
             upstream = idle.pop()
+            await self._unkeep(upstream)
             if (answer := await self._ask(upstream, route.head)) is None:
                 upstream.writer.close()
         if answer is None:
@@ -402,9 +405,39 @@ class Http2:
                 reusable = reusable and sending.done() and not sending.cancelled() and sending.exception() is None
                 sending.cancel()
             if reusable and not upstream.reader.holding:
-                self._idle.setdefault(route.tunnel, []).append(upstream)
+                self._keep(route.tunnel, upstream)
             else:
                 upstream.writer.close()
+
+    def _keep(self, tunnel: Destination, upstream: _Upstream) -> None:
+        """Keeps `upstream` for the next request to `tunnel`."""
+        self._idle.setdefault(tunnel, []).append(upstream)
+        upstream.kept = asyncio.create_task(self._kept(tunnel, upstream))
+        self._tasks.add(upstream.kept)
+        upstream.kept.add_done_callback(self._tasks.discard)
+
+    async def _kept(self, tunnel: Destination, upstream: _Upstream) -> None:
+        """Lets go of a kept `upstream` once the app closes it or says anything unasked, or once it's gone unused as
+        long as a visitor may stay quiet. Otherwise the client would hold its connection to the app, half closed, for
+        as long as the visitor stays."""
+        # Gone unused too long is a TimeoutError, which is an OSError too.
+        with contextlib.suppress(OSError):
+            async with asyncio.timeout(self._timeout):
+                # Anything at all will do, however much of it there is.
+                await upstream.reader.some(1)  # pragma: no mutate
+        kept = self._idle[tunnel]
+        kept.remove(upstream)
+        if not kept:
+            del self._idle[tunnel]
+        upstream.writer.close()
+
+    @staticmethod
+    async def _unkeep(upstream: _Upstream) -> None:
+        """Takes a kept `upstream` back for a request; anything the app sent meanwhile is still there to be read."""
+        assert upstream.kept is not None  # noqa: S101
+        upstream.kept.cancel()
+        # Waits without taking its cancelling as this request's own.
+        await asyncio.wait([upstream.kept])
 
     async def _through_app(self, apps: Apps, stream: _Stream, request: Request, route: Route, body: Body) -> bool:
         """Relays a request over HTTP/2 to an app that speaks it; False when it turns out not to, after all."""

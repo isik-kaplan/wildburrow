@@ -1,6 +1,7 @@
 import asyncio
 import dataclasses
 import logging
+import socket
 import ssl
 from enum import Enum
 from http import HTTPStatus
@@ -18,6 +19,22 @@ from wildburrow.edge.watch import Counted, Watch
 from wildburrow.store.record import OUT
 
 log = logging.getLogger(__name__)
+# How long a visitor's connection may go without a word before the system asks whether the other end is still there,
+# how often it asks after that, and how many asks going unanswered mean it's gone: two minutes in all.
+KEEPALIVE_IDLE, KEEPALIVE_INTERVAL, KEEPALIVE_PROBES = 60, 15, 4
+
+
+def keep_alive(sock: socket.socket) -> None:
+    """Has the system notice a visitor whose network went away without a word, which nothing else would: a websocket
+    may be quiet as long as it likes, and while the visitor's connection stays, so does the app's."""
+    # Any number but 0 turns it on.
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)  # pragma: no mutate
+    # Linux calls the first wait TCP_KEEPIDLE, and macOS TCP_KEEPALIVE; only one side runs on any system, so mutating it
+    # can't be told apart from the other on that system.
+    idle = socket.TCP_KEEPIDLE if hasattr(socket, "TCP_KEEPIDLE") else socket.TCP_KEEPALIVE  # pragma: no mutate
+    sock.setsockopt(socket.IPPROTO_TCP, idle, KEEPALIVE_IDLE)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, KEEPALIVE_INTERVAL)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, KEEPALIVE_PROBES)
 
 
 class Mode(Enum):
@@ -93,6 +110,7 @@ class Edge:
         self._handlers.add(handler)
         watch = None
         try:
+            keep_alive(writer.get_extra_info("socket"))
             peer = await self._accept(reader, writer)
             if peer is None:
                 return

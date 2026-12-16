@@ -22,6 +22,7 @@ from wildburrow.client.locking import LockRequest
 from wildburrow.client.retry import Backoff
 from wildburrow.client.websocket import Client, ClientError, hello, identity_file, sign, websocket_base
 from wildburrow.stopping import Stopping, closing
+from wildburrow.streams import relay
 
 NO_WAIT = Backoff(0, 0)
 
@@ -564,6 +565,8 @@ async def test_a_stream_relays_the_local_port_over_its_own_connection(monkeypatc
         return await open_connection("127.0.0.1", port)
 
     monkeypatch.setattr(websocket.asyncio, "open_connection", local)
+    lingers: list[float | None] = []
+    monkeypatch.setattr(websocket, "relay", lambda a, b, linger=None: lingers.append(linger) or relay(a, b, linger))
     hold = asyncio.Event()
     control = FakeControl(
         [welcome(), protocol.encode("status", message="issuing\x1b[2J"), protocol.encode("open", id="s1")], hold
@@ -596,6 +599,8 @@ async def test_a_stream_relays_the_local_port_over_its_own_connection(monkeypatc
         ("ws://s/_wildburrow/data/s1", {}),
     ]
     assert data.sent == [b"pong:ping", protocol.EOF_MARKER]
+    # Once the app hangs up, a server saying nothing for a minute is let go of.
+    assert lingers == [60]
     # What a terminal would act on is spelled out, not acted on.
     assert lines[:3] == ["connected as ci", OLDER, "issuing\\x1b[2J"]
 
@@ -1336,3 +1341,37 @@ async def test_a_stream_the_server_opens_over_the_control_connection_reaches_the
         mux.frame(mux.EOF, 7),
         mux.frame(mux.CLOSE, 7),
     ]
+
+
+async def test_the_apps_connection_is_let_go_of_when_the_server_says_nothing_after_the_app_hung_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hung_up = asyncio.Event()
+
+    async def once(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.write(b"pong:" + await reader.read(4))
+        await writer.drain()
+        writer.write_eof()
+        # Gone from the app's side, but still reading, as a socket half closed by the app is.
+        await reader.read()
+        hung_up.set()
+        writer.close()
+
+    server = await asyncio.start_server(once, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(websocket, "LINGER", 0.1)
+    hold = asyncio.Event()
+    # The server never ends the stream, as one before 0.13.0 sometimes didn't.
+    frames = [mux.frame(mux.OPEN, 7), mux.frame(mux.DATA, 7, b"ping")]
+    control = FakeControl([welcomed_with(protocol.MUX), *frames], hold)
+    config = ClientConfig("s", auth="token", token="t", url="http://s", reconnect=False)
+    tunnel = Client(
+        config, port, ["app"], "127.0.0.1", out=[].append, connector=fake_connector(control), http=Http.HTTP1
+    )
+    session = asyncio.create_task(tunnel.run())
+    async with server, asyncio.timeout(5):
+        await hung_up.wait()
+        while mux.frame(mux.CLOSE, 7) not in control.sent:
+            await asyncio.sleep(0.01)
+    hold.set()
+    assert await session == 1

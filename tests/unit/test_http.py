@@ -1,4 +1,5 @@
 import asyncio
+import socket
 from http import HTTPStatus
 
 import pytest
@@ -141,10 +142,11 @@ async def test_relay_does_not_swallow_other_errors() -> None:
 async def test_client_gone_before_the_response(ctx) -> None:
     edge = Edge(ctx, "127.0.0.1", 0, 1024, 1)
     writer = Writer(fail=ConnectionResetError())
-    writer.get_extra_info = lambda key: ("192.0.2.1", 1)
-    reader = asyncio.StreamReader()
-    reader.feed_data(head("GET / HTTP/1.1", "Host: nowhere.example.com"))
-    await edge._handle(reader, writer)
+    with socket.socket() as sock:
+        writer.get_extra_info = lambda key: sock if key == "socket" else ("192.0.2.1", 1)
+        reader = asyncio.StreamReader()
+        reader.feed_data(head("GET / HTTP/1.1", "Host: nowhere.example.com"))
+        await edge._handle(reader, writer)
     assert writer.closed
 
 
@@ -159,3 +161,66 @@ def test_requests_keep_their_headers_and_query() -> None:
     assert request.header("x-pad") == "\x0cv\x0c"
     assert request.header("X-Pad") is None
     assert request.cookies() == {"a": "b=c", "d": ""}
+
+
+def fed(*chunks: bytes, end: bool = True) -> asyncio.StreamReader:
+    reader = asyncio.StreamReader()
+    for chunk in chunks:
+        reader.feed_data(chunk)
+    if end:
+        reader.feed_eof()
+    return reader
+
+
+async def test_relay_lets_go_once_one_side_is_done_and_the_other_says_nothing_for_long() -> None:
+    a_writer, b_writer = Writer(), Writer()
+    # The app hung up, and the server never says anything again.
+    async with asyncio.timeout(2):
+        await relay((fed(b"bye"), a_writer), (fed(end=False), b_writer), linger=0.1)
+    assert (b_writer.data, b_writer.eof) == (b"bye", True)
+    assert a_writer.closed
+    assert b_writer.closed
+
+
+async def test_relay_keeps_on_while_the_other_side_keeps_talking() -> None:
+    a_writer = Writer()
+    b = fed(end=False)
+
+    async def talk() -> None:
+        # Longer than the silence allowed in all, but never that long at a time.
+        for _ in range(4):
+            await asyncio.sleep(0.05)
+            b.feed_data(b"more")
+        b.feed_eof()
+
+    talking = asyncio.create_task(talk())
+    async with asyncio.timeout(2):
+        await relay((fed(), a_writer), (b, Writer()), linger=0.12)
+    await talking
+    assert a_writer.data == b"more" * 4
+
+
+async def test_relay_waits_on_silence_as_long_as_the_first_side_is_still_sending() -> None:
+    a, b = fed(end=False), fed(end=False)
+
+    async def later() -> None:
+        await asyncio.sleep(0.2)
+        a.feed_eof()
+        b.feed_data(b"answer")
+        b.feed_eof()
+
+    a_writer = Writer()
+    ending = asyncio.create_task(later())
+    async with asyncio.timeout(2):
+        await relay((a, a_writer), (b, Writer()), linger=0.05)
+    await ending
+    assert a_writer.data == b"answer"
+
+
+async def test_relay_with_the_other_side_done_first_ends_as_usual() -> None:
+    a = fed(end=False)
+    relaying = asyncio.create_task(relay((a, Writer()), (fed(b"first"), Writer()), linger=0.05))
+    await asyncio.sleep(0.1)
+    a.feed_eof()
+    async with asyncio.timeout(2):
+        await relaying

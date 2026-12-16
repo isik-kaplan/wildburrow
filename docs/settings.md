@@ -33,7 +33,7 @@ Every setting is an option of `serve`, `service install` and `service edit`, and
 | `WILDBURROW_PROXY_TRUSTED` | private ranges | CIDRs allowed to send PROXY headers |
 | `WILDBURROW_MAX_DEPTH` | `5` | Maximum labels in a name, `*` included |
 | `WILDBURROW_MAX_HEADER_BYTES` | `65536` | Largest accepted request head |
-| `WILDBURROW_HEADER_TIMEOUT` | `30` | Seconds for the TLS handshake and request head, and a visitor may stay quiet |
+| `WILDBURROW_HEADER_TIMEOUT` | `30` | Seconds for the TLS handshake and request head, a visitor may stay quiet, and an app connection is kept unused |
 
 ## Locks
 
