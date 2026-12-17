@@ -1,6 +1,8 @@
 import io
+import ipaddress
 import os
 import signal
+import socket
 from collections.abc import Iterator
 from contextlib import ExitStack
 from pathlib import Path
@@ -104,6 +106,24 @@ def no_exec(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail(f"tried to exec {args}")
 
     monkeypatch.setattr(os, "execvp", execvp)
+
+
+@pytest.fixture(autouse=True)
+def no_lookups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test looks up a real host. A code change that would reach one fails its test: under mutation testing on
+    macOS, a lookup in the forked test process aborts Python outright, with a crash report each time."""
+    real = socket.getaddrinfo
+
+    def getaddrinfo(host: str | bytes | None, *args: object, **kwargs: object) -> object:
+        name = host.decode() if isinstance(host, bytes) else host
+        if name not in (None, "", "localhost"):
+            try:
+                ipaddress.ip_address(name)
+            except ValueError:
+                raise socket.gaierror(socket.EAI_NONAME, f"tests may not look up {name!r}") from None
+        return real(host, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
 
 
 class LoginServer:
