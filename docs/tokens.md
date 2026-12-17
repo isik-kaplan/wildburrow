@@ -34,7 +34,18 @@ Only an admin denying it, or its name, stops it sooner.
 ? Mint it? No
 ```
 
-- `--names` is required: names with `*` standing for any one label, or `any` for every free name.
+- `--names` is required: the names it may claim, or `any` for every free name. In them `*` stands for anything within
+  a label, and a `**` label for one or more labels:
+
+  | `--names`           | may claim                                        | not                       |
+  |---------------------|--------------------------------------------------|---------------------------|
+  | `*.alice`           | `api.alice`, `*.alice`                           | `alice`, `x.api.alice`    |
+  | `**.alice`          | `api.alice`, `x.api.alice`, `*.api.alice`        | `alice`                   |
+  | `pr-*.alice`        | `pr-12.alice`                                    | `*.alice`, `pr.alice`     |
+  | `alice,**.alice`    | `alice` and everything under it                  |                           |
+
+  A `*` within a label never claims a wildcard name, so `pr-*.alice` can't bind `*.alice` and take its whole level.
+  A server before 0.14.0 reads `**` and `pr-*` as plain labels, so a token using them claims nothing there.
 - `--expires` takes `30m`, `12h`, `7d`, `2w` or `never`, and defaults to `7d`.
 - It asks before signing, defaulting to no. `--yes` skips the question; without a terminal it's required.
 - It signs with `--identity`, else the saved login's key, else the first of `~/.ssh/id_ed25519`, `id_ecdsa` and

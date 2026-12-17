@@ -21,7 +21,7 @@ ARMOR_END = "-----END SSH SIGNATURE-----"
 @dataclass(frozen=True, slots=True)
 class Grant:
     name: str
-    # The names it may claim, `*` standing for one label; None for any.
+    # The names it may claim, as `names.allows` reads them; None for any.
     names: tuple[str, ...] | None
     # Unix seconds; None for never.
     expires: int | None

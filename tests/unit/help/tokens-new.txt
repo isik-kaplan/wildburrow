@@ -6,7 +6,7 @@ Options:
   --login NAME        the saved login to use, also WILDBURROW_CLIENT_LOGIN (default: the one
                       `wildburrow logins` marks)
   --config-file PATH  read and save this file instead of the usual config.toml, for this run only
-  --names TEXT        names it may claim, comma-separated with * for any one label, or any
+  --names TEXT        names it may claim, comma-separated with * and ** wildcards, or any
   --expires TEXT      like 30m, 12h, 7d or 2w, or never (default: 7d)
   --identity TEXT     SSH key to sign with (default: the saved login's, else the first in ~/.ssh)
   --server TEXT       server to register it with and log in to (default: the saved login's)

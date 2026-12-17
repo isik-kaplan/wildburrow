@@ -133,7 +133,7 @@ class Mint(
     env=NoEnv(reason="a token is minted once, for one person; a variable would give every token minted the same"),
 ):
     names = Setting(
-        str, f"names it may claim, comma-separated with * for any one label, or {ANY}", default=UNSET,
+        str, f"names it may claim, comma-separated with * and ** wildcards, or {ANY}", default=UNSET,
         shown="", question=ASKED,
     )  # fmt: skip
     expires = Setting(str, f"like 30m, 12h, 7d or 2w, or {NEVER}", default=DEFAULT_EXPIRY, question=ASKED)

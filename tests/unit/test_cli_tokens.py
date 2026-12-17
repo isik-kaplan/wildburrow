@@ -120,7 +120,7 @@ def test_a_token_that_never_expires(logged_in: ClientConfig, capsys: pytest.Capt
     [
         ([], "pass --names: the names a may claim, or any"),
         (["--names", " , "], "--names: no names given: pass the names it may claim, or any"),
-        (["--names", "bad_label"], "--names: 'bad_label': labels are 1-63 of a-z, 0-9 and '-', or '*' for any one"),
+        (["--names", "bad_label"], "--names: 'bad_label': labels are 1-63 of a-z, 0-9 and '-', with '*' for anything"),
         (["--names", "any", "--expires", "7"], "--expires: expected a count and one of m, h, d, w (like 7d or 12h)"),
         (["--names", "any", "--expires", "0d"], "--expires: expected a count"),
         (["--names", "any", "--expires", "1y"], "--expires: expected a count"),

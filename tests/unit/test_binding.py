@@ -21,6 +21,7 @@ from wildburrow.core.types import Identity
         ("alice", ("alice",)),
         ("Alice, *.alice ,alice,", ("alice", "*.alice")),
         ("a.*.b", ("a.*.b",)),
+        ("**.alice,api-*.bob,*-x", ("**.alice", "api-*.bob", "*-x")),
     ],
 )
 def test_patterns(raw: str, expected: tuple[str, ...] | None) -> None:
@@ -32,7 +33,15 @@ def test_patterns(raw: str, expected: tuple[str, ...] | None) -> None:
     [
         ("", "no names given: pass the names it may claim, or any"),
         (" , ", "no names given: pass the names it may claim, or any"),
-        ("alice,bad_label", "'bad_label': labels are 1-63 of a-z, 0-9 and '-', or '*' for any one label"),
+        (
+            "alice,bad_label",
+            "'bad_label': labels are 1-63 of a-z, 0-9 and '-', with '*' for anything within one, or '**' for any"
+            " number of them$",
+        ),
+        ("a**.b", "'a**.b': labels are"),
+        ("***", "'***': labels are"),
+        ("-*", "'-*': labels are"),
+        ("x" * 63 + "*", "labels are"),
         ("a..b", "'a..b': labels are"),
         ("-a", "'-a': labels are"),
     ],
@@ -60,6 +69,23 @@ def name(raw: str) -> Name:
         (("alice", "*.alice"), "alice", True),
         (("a.*.b",), "a.x.b", True),
         (("a.*.b",), "a.x.c", False),
+        (("**.alice",), "api.alice", True),
+        (("**.alice",), "x.api.alice", True),
+        (("**.alice",), "*.api.alice", True),
+        (("**.alice",), "alice", False),
+        (("**.alice",), "xalice", False),
+        (("**.alice",), "api.bob", False),
+        (("a.**.b",), "a.x.y.b", True),
+        (("a.**.b",), "a.b", False),
+        (("api-*",), "api-1", True),
+        (("api-*",), "apix", False),
+        (("api-*",), "api", False),
+        (("api-*.x",), "*.x", False),
+        (("api-*",), "x.api-1", False),
+        (("*-preview.alice",), "pr-1-preview.alice", True),
+        (("*-preview.alice",), "*.alice", False),
+        (("a*b",), "ab", True),
+        (("a.b",), "axb", False),
     ],
 )
 def test_allows(patterns: tuple[str, ...] | None, raw: str, allowed: bool) -> None:

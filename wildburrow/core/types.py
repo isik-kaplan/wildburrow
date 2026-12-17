@@ -17,8 +17,8 @@ class Identity:
     name: str
     method: str
     subject: str
-    # The names this identity may claim, `*` standing for one label; None for any. Not part of who it is, so the same
-    # person keeps their names across tokens that differ in scope.
+    # The names this identity may claim, as `names.allows` reads them; None for any. Not part of who it is, so the
+    # same person keeps their names across tokens that differ in scope.
     names: tuple[str, ...] | None = field(default=None, compare=False)
     # Unix seconds after which the credential stops logging in; None for one that doesn't expire.
     expires: int | None = field(default=None, compare=False)

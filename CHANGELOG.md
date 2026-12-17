@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Token names can reach any depth, and match part of a label.** In `wildburrow tokens new --names`, a `**` label stands
+  for one or more labels, so `**.alice` gives alice everything under `alice`, and `*` within a label stands for anything
+  in it, as in `pr-*.alice`. A `*` within a label never claims a wildcard name such as `*.alice`.
+
 ## [0.13.0] - 2026-12-16
 
 ### Fixed

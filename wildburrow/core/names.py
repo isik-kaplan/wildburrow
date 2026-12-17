@@ -48,27 +48,44 @@ ANY = "any"
 
 
 def parse_patterns(raw: str) -> tuple[str, ...] | None:
-    """The names a token may claim: `any`, or comma-separated names where a `*` label stands for any one label."""
+    """The names a token may claim: `any`, or comma-separated names, where `*` in a label stands for anything within it
+    and a `**` label for one or more labels."""
     if raw.strip().lower() == ANY:
         return None
     patterns = tuple(dict.fromkeys(item.strip().lower() for item in raw.split(",") if item.strip()))
     if not patterns:
         raise InvalidName(f"no names given: pass the names it may claim, or {ANY}")
     for pattern in patterns:
-        if not all(label == "*" or LABEL.fullmatch(label) for label in pattern.split(".")):
-            raise InvalidName(f"{pattern!r}: labels are 1-63 of a-z, 0-9 and '-', or '*' for any one label")
+        if not all(_is_pattern_label(label) for label in pattern.split(".")):
+            raise InvalidName(
+                f"{pattern!r}: labels are 1-63 of a-z, 0-9 and '-', with '*' for anything within one, or '**' for any"
+                " number of them"
+            )
     return patterns
 
 
+def _is_pattern_label(label: str) -> bool:
+    # Any letter stands in for a `*`, to check what is around it.
+    return label == "**" or ("**" not in label and LABEL.fullmatch(label.replace("*", "a")) is not None)
+
+
 def allows(patterns: tuple[str, ...] | None, name: Name) -> bool:
-    if patterns is None:
-        return True
-    labels = str(name).split(".")
-    return any(_matches(pattern.split("."), labels) for pattern in patterns)
+    return patterns is None or any(re.fullmatch(_regex(pattern), str(name)) for pattern in patterns)
 
 
-def _matches(pattern: list[str], labels: list[str]) -> bool:
-    return len(pattern) == len(labels) and all(pattern[i] in ("*", labels[i]) for i in range(len(labels)))
+# `re` keeps what it compiled, so a pattern is compiled once however often it's checked.
+def _regex(pattern: str) -> str:
+    return r"\.".join(map(_label_regex, pattern.split(".")))
+
+
+def _label_regex(label: str) -> str:
+    # A whole `*` label also takes the `*` of a wildcard name; one within a label only what a label is made of, so
+    # `api-*` can't claim every name at its level by binding `*`.
+    if label == "**":
+        return r"[^.]+(?:\.[^.]+)*"
+    if label == "*":
+        return r"[^.]+"
+    return "[a-z0-9-]*".join(map(re.escape, label.split("*")))
 
 
 def host_labels(host: str, domain: str) -> tuple[str, ...] | None:
